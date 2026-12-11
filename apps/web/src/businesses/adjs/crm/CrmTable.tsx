@@ -1,19 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Search,
-  Phone,
   MessageCircle,
-  Clock,
   Trash2,
-  Edit3,
-  Calendar,
+  Pencil,
   Store,
   Package,
   MapPin,
-  ChevronDown,
-  Building,
 } from 'lucide-react';
 import { PrintboothLeadItem, PrintboothLeadStatusType } from '../types';
 import {
@@ -38,10 +33,11 @@ interface CrmTableProps {
   onUpdateStatus: (leadId: string, newStatus: PrintboothLeadStatusType) => void;
   onUpdateCalls: (leadId: string, calls: number) => void;
   onOpenNotes: (lead: PrintboothLeadItem) => void;
+  onEditLead: (lead: PrintboothLeadItem) => void;
   onDeleteLead: (leadId: string) => void;
 }
 
-export function CrmTable({
+export const CrmTable = memo(function CrmTable({
   leads,
   selectedMonthName,
   selectedYear,
@@ -56,6 +52,7 @@ export function CrmTable({
   onUpdateStatus,
   onUpdateCalls,
   onOpenNotes,
+  onEditLead,
   onDeleteLead,
 }: CrmTableProps) {
   const [leadToDelete, setLeadToDelete] = useState<PrintboothLeadItem | null>(null);
@@ -71,7 +68,7 @@ export function CrmTable({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder=""
+            placeholder="Search merchant, phone, shop, city, notes..."
             className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
@@ -87,6 +84,7 @@ export function CrmTable({
               className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               <option value="all">All Statuses</option>
+              <option value="notselected">Not Selected</option>
               <option value="interested">Interested</option>
               <option value="followup">Follow-up</option>
               <option value="negotiation">Negotiation</option>
@@ -136,14 +134,14 @@ export function CrmTable({
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-extrabold text-[10.5px]">
             <tr>
-              <th className="py-3 px-3 w-12 text-center">#</th>
-              <th className="py-3 px-4 min-w-[200px]">Merchant / Shop Name</th>
-              <th className="py-3 px-4 min-w-[150px]">Phone Number</th>
-              <th className="py-3 px-4 min-w-[170px]">Status</th>
-              <th className="py-3 px-4 min-w-[120px]">Calls (0-5)</th>
-              <th className="py-3 px-4 min-w-[110px]">Date</th>
-              <th className="py-3 px-4 min-w-[160px]">Notes</th>
-              <th className="py-3 px-4 w-16 text-right">Action</th>
+              <th className="py-3 px-2.5 w-10 text-center">#</th>
+              <th className="py-3 px-3 min-w-[155px]">Merchant / Shop Name</th>
+              <th className="py-3 px-3 min-w-[125px]">Phone Number</th>
+              <th className="py-3 px-3 min-w-[92px]">Date</th>
+              <th className="py-3 px-2.5 w-[124px]">Status</th>
+              <th className="py-3 px-3 min-w-[230px]">Notes</th>
+              <th className="py-3 px-2.5 w-[64px] text-center">Calls</th>
+              <th className="py-3 px-3 w-[80px] text-center">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
@@ -158,18 +156,20 @@ export function CrmTable({
             ) : (
               leads.map((lead, idx) => {
                 const isConverted = lead.status === 'Converted';
-                const notesFilledCount = lead.notesList.filter((n) => n.trim().length > 0).length;
+                const filledNotes = lead.notesList.map((n) => n.trim()).filter(Boolean);
+                const notesFilledCount = filledNotes.length;
+                const latestNote = notesFilledCount > 0 ? filledNotes[notesFilledCount - 1] : '';
                 const waLink = formatWhatsAppLink(lead.phone);
 
                 return (
                   <tr key={lead.id} className="hover:bg-blue-50/30 transition">
                     {/* Index */}
-                    <td className="py-3 px-3 text-center text-slate-400 font-mono font-bold text-[11px]">
+                    <td className="py-3.5 px-2.5 text-center text-slate-400 font-mono font-bold text-[11px]">
                       {idx + 1}
                     </td>
 
                     {/* Merchant & Business */}
-                    <td className="py-3 px-4">
+                    <td className="py-3.5 px-3">
                       <div className="space-y-1">
                         <span className="font-extrabold text-slate-900 block text-xs">
                           {lead.clientName}
@@ -182,11 +182,23 @@ export function CrmTable({
                               <span>{lead.shopName}</span>
                             </span>
                           )}
-                          {lead.locationCategory && (
-                            <span className="rounded bg-slate-100 text-slate-600 px-1.5 py-0.2 text-[9.5px] font-bold">
-                              {lead.locationCategory}
-                            </span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => onEditLead(lead)}
+                            title={lead.city?.trim() ? 'Click to edit location / lead details' : 'Click to add location'}
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold border transition cursor-pointer ${
+                              lead.city?.trim()
+                                ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                                : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200/80 hover:text-slate-800'
+                            }`}
+                          >
+                            <MapPin
+                              className={`h-2.5 w-2.5 shrink-0 ${
+                                lead.city?.trim() ? 'text-blue-600' : 'text-slate-400'
+                              }`}
+                            />
+                            <span>{lead.city?.trim() || 'Add Location'}</span>
+                          </button>
                         </div>
 
                         {/* Converted Kiosk Model & City (ONLY SHOWN IF CONVERTED) */}
@@ -203,8 +215,8 @@ export function CrmTable({
                     </td>
 
                     {/* Phone Number */}
-                    <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                      <div className="flex items-center gap-2">
+                    <td className="py-3.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
                         <span>{lead.phone}</span>
                         {waLink && (
                           <a
@@ -220,65 +232,100 @@ export function CrmTable({
                       </div>
                     </td>
 
-                    {/* Status Dropdown */}
-                    <td className="py-3 px-4">
+                    {/* Date (3rd data column) */}
+                    <td className="py-3.5 px-3 font-mono text-[11px] text-slate-600 font-semibold whitespace-nowrap">
+                      {formatDateToDMY(lead.leadDate)}
+                    </td>
+
+                    {/* Status Dropdown (Compact Width) */}
+                    <td className="py-3.5 px-2.5">
                       <select
                         value={lead.status}
                         onChange={(e) => onUpdateStatus(lead.id, e.target.value as PrintboothLeadStatusType)}
-                        className={`rounded-xl border px-2.5 py-1 text-xs font-bold transition focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer ${getStatusBadgeClass(
+                        className={`w-[116px] max-w-[120px] truncate rounded-xl border px-2 py-1 text-xs font-bold transition focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer ${getStatusBadgeClass(
                           lead.status
                         )}`}
                       >
+                        <option value="Not Selected">Not Selected</option>
                         <option value="Interested">Interested</option>
                         <option value="Follow-up">Follow-up</option>
                         <option value="Negotiation">Negotiation</option>
-                        <option value="Converted">Converted (Machine Sold)</option>
+                        <option value="Converted">Converted</option>
                         <option value="Not Picked">Not Picked</option>
                         <option value="Not Interested">Not Interested</option>
                       </select>
                     </td>
 
-                    {/* Calls (0 to 5) */}
-                    <td className="py-3 px-4">
+                    {/* Notes (Latest Bold Note + x/5 & Blue Pencil at row end) */}
+                    <td className="py-3.5 px-3">
+                      <div className="flex items-center justify-between gap-2.5 min-w-[220px] max-w-[320px]">
+                        <div
+                          onClick={() => onOpenNotes(lead)}
+                          title={latestNote || 'Click to add note'}
+                          className="min-w-0 flex-1 cursor-pointer"
+                        >
+                          {latestNote ? (
+                            <p className="text-[12.5px] leading-snug font-bold text-slate-900 break-words line-clamp-2">
+                              {latestNote}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-400 italic">No notes added</p>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenNotes(lead)}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-bold text-blue-600 hover:bg-blue-50 transition cursor-pointer"
+                          title={notesFilledCount > 0 ? `Edit notes (${notesFilledCount}/5)` : 'Add note'}
+                          aria-label={`Edit notes (${notesFilledCount}/5)`}
+                        >
+                          <span className="font-mono">{notesFilledCount}/5</span>
+                          <Pencil className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                        </button>
+                      </div>
+                    </td>
+
+                    {/* Calls (Compact: Number + Dropdown Chevron Only) */}
+                    <td className="py-3.5 px-2.5 text-center">
                       <select
                         value={lead.callCount}
                         onChange={(e) => onUpdateCalls(lead.id, Number(e.target.value))}
-                        className="rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 focus:border-blue-600 focus:outline-none cursor-pointer"
+                        aria-label="Calls count"
+                        className="w-12 rounded-xl border border-slate-200 bg-white px-1.5 py-1 text-xs font-bold text-slate-800 focus:border-blue-600 focus:outline-none cursor-pointer"
                       >
-                        <option value={0}>0 Calls</option>
-                        <option value={1}>1 Call</option>
-                        <option value={2}>2 Calls</option>
-                        <option value={3}>3 Calls</option>
-                        <option value={4}>4 Calls</option>
-                        <option value={5}>5 Calls</option>
+                        <option value={0}>0</option>
+                        <option value={1}>1</option>
+                        <option value={2}>2</option>
+                        <option value={3}>3</option>
+                        <option value={4}>4</option>
+                        <option value={5}>5</option>
                       </select>
                     </td>
 
-                    {/* Date */}
-                    <td className="py-3 px-4 font-mono text-[11px] text-slate-600 font-semibold">
-                      {formatDateToDMY(lead.leadDate)}
-                    </td>
+                    {/* Actions (Red Pencil for Full Lead Edit + Delete Bin) */}
+                    <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onEditLead(lead)}
+                          className="p-1 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                          title="Edit Lead Details"
+                          aria-label="Edit Lead Details"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
 
-                    {/* Notes Modal Button */}
-                    <td className="py-3 px-4">
-                      <button
-                        onClick={() => onOpenNotes(lead)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:text-blue-900 transition"
-                      >
-                        <Edit3 className="h-3 w-3 text-blue-600" />
-                        <span>{notesFilledCount}/5 Notes</span>
-                      </button>
-                    </td>
-
-                    {/* Actions */}
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        onClick={() => setLeadToDelete(lead)}
-                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
-                        title="Delete Lead"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setLeadToDelete(lead)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          title="Delete Lead"
+                          aria-label="Delete Lead"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -318,5 +365,5 @@ export function CrmTable({
       )}
     </div>
   );
-}
+});
 

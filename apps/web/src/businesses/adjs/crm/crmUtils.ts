@@ -98,13 +98,39 @@ export const getStatusBadgeClass = (status: PrintboothLeadStatusType | string) =
   }
 };
 
+/**
+ * Converts an Excel serial date number (1900 epoch, e.g. 46065) to UTC YYYY-MM-DD,
+ * or returns empty string if outside a sensible calendar range.
+ */
+const excelSerialToDateParts = (trimmed: string): { year: string; month: string; day: string } | null => {
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 20000 || num > 80000) return null;
+  const utc = new Date(Date.UTC(1899, 11, 30) + Math.floor(num) * 86400000);
+  const year = utc.getUTCFullYear();
+  if (year < 1900 || year > 2100) return null;
+  return {
+    year: String(year),
+    month: String(utc.getUTCMonth() + 1).padStart(2, '0'),
+    day: String(utc.getUTCDate()).padStart(2, '0'),
+  };
+};
+
 export const formatDateToDMY = (dateStr?: string | null): string => {
   if (!dateStr) return '';
   const trimmed = String(dateStr).trim();
   if (!trimmed) return '';
 
-  if (trimmed.length === 10 && trimmed[4] === '-' && trimmed[7] === '-') {
-    return `${trimmed.slice(8, 10)}/${trimmed.slice(5, 7)}/${trimmed.slice(0, 4)}`;
+  const serialParts = excelSerialToDateParts(trimmed);
+  if (serialParts) {
+    return `${serialParts.day}/${serialParts.month}/${serialParts.year}`;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const year = Number(trimmed.slice(0, 4));
+    if (year >= 1900 && year <= 2100) {
+      return `${trimmed.slice(8, 10)}/${trimmed.slice(5, 7)}/${trimmed.slice(0, 4)}`;
+    }
   }
 
   if (trimmed.length === 10 && trimmed[2] === '/' && trimmed[5] === '/') {
@@ -122,21 +148,26 @@ export const formatDateToDMY = (dateStr?: string | null): string => {
   if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(trimmed)) {
     const parts = trimmed.split(/[\/\-]/);
     const year = parts[0]!;
-    const month = parts[1]!.padStart(2, '0');
-    const day = parts[2]!.slice(0, 2).padStart(2, '0');
-    return `${day}/${month}/${year}`;
-  }
-
-  try {
-    const d = new Date(trimmed);
-    if (!isNaN(d.getTime())) {
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const year = String(d.getFullYear());
+    const yearNum = Number(year);
+    if (yearNum >= 1900 && yearNum <= 2100) {
+      const month = parts[1]!.padStart(2, '0');
+      const day = parts[2]!.slice(0, 2).padStart(2, '0');
       return `${day}/${month}/${year}`;
     }
-  } catch {
-    // Fallback
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    try {
+      const d = new Date(trimmed);
+      const yearNum = d.getFullYear();
+      if (!isNaN(d.getTime()) && yearNum >= 1900 && yearNum <= 2100) {
+        const day = String(d.getDate()).padStart(2, '0');
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        return `${day}/${month}/${yearNum}`;
+      }
+    } catch {
+      // Fallback
+    }
   }
 
   return trimmed;
@@ -147,8 +178,16 @@ export const normalizeDateToYMD = (dateStr?: string | null): string => {
   const trimmed = String(dateStr).trim();
   if (!trimmed) return '';
 
-  if (trimmed.length === 10 && trimmed[4] === '-' && trimmed[7] === '-') {
-    return trimmed;
+  const serialParts = excelSerialToDateParts(trimmed);
+  if (serialParts) {
+    return `${serialParts.year}-${serialParts.month}-${serialParts.day}`;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const year = Number(trimmed.slice(0, 4));
+    if (year >= 1900 && year <= 2100) {
+      return trimmed;
+    }
   }
 
   // Handle DD/MM/YYYY or DD-MM-YYYY
@@ -157,28 +196,36 @@ export const normalizeDateToYMD = (dateStr?: string | null): string => {
     const day = parts[0]!.padStart(2, '0');
     const month = parts[1]!.padStart(2, '0');
     const year = parts[2]!;
-    return `${year}-${month}-${day}`;
+    const yearNum = Number(year);
+    if (yearNum >= 1900 && yearNum <= 2100) {
+      return `${year}-${month}-${day}`;
+    }
   }
 
   // Handle YYYY/MM/DD or YYYY-MM-DD
   if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(trimmed)) {
     const parts = trimmed.split(/[\/\-]/);
     const year = parts[0]!;
-    const month = parts[1]!.padStart(2, '0');
-    const day = parts[2]!.slice(0, 2).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  try {
-    const d = new Date(trimmed);
-    if (!isNaN(d.getTime())) {
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
+    const yearNum = Number(year);
+    if (yearNum >= 1900 && yearNum <= 2100) {
+      const month = parts[1]!.padStart(2, '0');
+      const day = parts[2]!.slice(0, 2).padStart(2, '0');
       return `${year}-${month}-${day}`;
     }
-  } catch {
-    // Fallback
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    try {
+      const d = new Date(trimmed);
+      const yearNum = d.getFullYear();
+      if (!isNaN(d.getTime()) && yearNum >= 1900 && yearNum <= 2100) {
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${yearNum}-${month}-${day}`;
+      }
+    } catch {
+      // Fallback
+    }
   }
 
   return '';

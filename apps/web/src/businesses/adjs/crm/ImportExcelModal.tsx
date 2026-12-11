@@ -17,6 +17,7 @@ import {
   findDuplicateLead,
   normalizePhoneNumber,
   normalizeDateToYMD,
+  formatDateToDMY,
   getStatusBadgeClass,
   downloadPrintboothSampleExcel,
 } from './crmUtils';
@@ -440,6 +441,7 @@ export function ImportExcelModal({
                   <tr>
                     <th className="p-2">Merchant Name</th>
                     <th className="p-2">Phone</th>
+                    <th className="p-2">Date</th>
                     <th className="p-2">Shop Name</th>
                     <th className="p-2">Category</th>
                     <th className="p-2">Status</th>
@@ -450,6 +452,7 @@ export function ImportExcelModal({
                     <tr key={i} className="hover:bg-slate-50">
                       <td className="p-2 font-bold text-slate-800">{p.clientName}</td>
                       <td className="p-2 font-mono text-slate-600">{p.phone}</td>
+                      <td className="p-2 font-mono text-slate-600 text-[11px]">{formatDateToDMY(p.leadDate)}</td>
                       <td className="p-2 text-slate-600">{p.shopName || '—'}</td>
                       <td className="p-2 text-slate-500 text-[11px]">{p.locationCategory || '—'}</td>
                       <td className="p-2">

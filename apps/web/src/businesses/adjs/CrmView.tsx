@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback, useDeferredValue } from 'react';
+import { useState, useMemo, useEffect, useCallback, useDeferredValue, useRef } from 'react';
 import {
   FileSpreadsheet,
   Download,
@@ -8,8 +8,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  CheckCircle2,
-  Calendar,
+  X,
 } from 'lucide-react';
 import { PrintboothLeadItem, PrintboothLeadStatusType, KioskModelType } from './types';
 import { adjsDb } from './db';
@@ -56,8 +55,13 @@ export function CrmView({
     if (onRefresh) onRefresh();
   }, [telecallerId, onRefresh]);
 
+  const isFirstMountRef = useRef(true);
   useEffect(() => {
-    refreshCentralData();
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+    } else {
+      refreshCentralData();
+    }
     adjsDb.syncFromBackend(telecallerId);
     const unsubscribe = adjsDb.subscribe(() => {
       refreshCentralData();
@@ -67,8 +71,10 @@ export function CrmView({
 
   // NAVIGATION / VIEW MODE: 'month-selector' vs 'month-sheet'
   const [viewMode, setViewMode] = useState<'month-selector' | 'month-sheet'>(initialViewMode);
-  const [selectedYear, setSelectedYear] = useState<string>('2026');
-  const [selectedMonth, setSelectedMonth] = useState<string>('10'); // Default to October
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    String(new Date().getMonth() + 1).padStart(2, '0')
+  );
 
   // Table Filters (within month sheet - Status, Date & Sort)
   const [searchTerm, setSearchTerm] = useState('');
@@ -79,10 +85,25 @@ export function CrmView({
 
   // Modals & Feedback
   const [showAddLeadModal, setShowAddLeadModal] = useState(false);
+  const [editingLead, setEditingLead] = useState<PrintboothLeadItem | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [activeNotesLead, setActiveNotesLead] = useState<PrintboothLeadItem | null>(null);
   const [conversionModalLead, setConversionModalLead] = useState<PrintboothLeadItem | null>(null);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [syncError, setSyncError] = useState<string>('');
+
+  useEffect(() => {
+    setViewMode(initialViewMode);
+  }, [initialViewMode]);
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
+
+  useEffect(() => {
+    const unsubErr = adjsDb.subscribeErrors((msg) => setSyncError(msg));
+    return () => unsubErr();
+  }, []);
 
   const activeMonthObj = useMemo(() => {
     return MONTHS_LIST.find((m) => m.value === selectedMonth) || MONTHS_LIST[9]!;
@@ -156,7 +177,7 @@ export function CrmView({
           const matchPhone = lead.phone.toLowerCase().includes(q);
           const matchShop = (lead.shopName || '').toLowerCase().includes(q);
           const matchModel = (lead.kioskModel || '').toLowerCase().includes(q);
-          const matchCity = (lead.installationCity || '').toLowerCase().includes(q);
+          const matchCity = (lead.city || lead.installationCity || '').toLowerCase().includes(q);
           const matchNotes = lead.notesList.some((n) => n.toLowerCase().includes(q));
           if (!matchName && !matchPhone && !matchShop && !matchModel && !matchCity && !matchNotes) {
             return false;
@@ -196,14 +217,15 @@ export function CrmView({
     } else {
       setSelectedMonth('01');
       const curYearNum = Number(selectedYear);
-      if (curYearNum < 2026) setSelectedYear(String(curYearNum + 1));
+      const maxYear = Math.max(2026, new Date().getFullYear());
+      if (curYearNum < maxYear) setSelectedYear(String(curYearNum + 1));
     }
   };
 
   // Status change handler
-  const handleUpdateStatus = (leadId: string, newStatus: PrintboothLeadStatusType) => {
+  const handleUpdateStatus = useCallback((leadId: string, newStatus: PrintboothLeadStatusType) => {
     if (newStatus === 'Converted') {
-      const target = leads.find((l) => l.id === leadId);
+      const target = adjsDb.getCrmLeads(telecallerId).find((l) => l.id === leadId);
       if (target) {
         setConversionModalLead(target);
         return;
@@ -211,7 +233,7 @@ export function CrmView({
     }
 
     adjsDb.updateCrmLead(leadId, { status: newStatus });
-  };
+  }, [telecallerId]);
 
   // Confirm conversion with Kiosk details
   const handleConfirmConversion = (
@@ -247,17 +269,25 @@ export function CrmView({
     }
   };
 
-  const handleUpdateCalls = (leadId: string, calls: number) => {
+  const handleUpdateCalls = useCallback((leadId: string, calls: number) => {
     adjsDb.updateCrmLead(leadId, { callCount: calls });
-  };
+  }, []);
 
-  const handleSaveNotes = (leadId: string, notes: [string, string, string, string, string]) => {
+  const handleSaveNotes = useCallback((leadId: string, notes: [string, string, string, string, string]) => {
     adjsDb.updateLeadNotes(leadId, notes);
-  };
+  }, []);
 
-  const handleDeleteLead = (leadId: string) => {
+  const handleDeleteLead = useCallback((leadId: string) => {
     adjsDb.deleteCrmLead(leadId);
-  };
+  }, []);
+
+  const handleOpenNotes = useCallback((lead: PrintboothLeadItem) => {
+    setActiveNotesLead(lead);
+  }, []);
+
+  const handleEditLead = useCallback((lead: PrintboothLeadItem) => {
+    setEditingLead(lead);
+  }, []);
 
   const generateUUID = () => {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -281,6 +311,10 @@ export function CrmView({
       updatedAt: new Date().toISOString(),
     };
     adjsDb.addCrmLead(newLead);
+  };
+
+  const handleUpdateLeadDetails = (leadId: string, updates: Partial<PrintboothLeadItem>) => {
+    adjsDb.updateCrmLead(leadId, updates);
   };
 
   const handleBatchImport = (importedList: Omit<PrintboothLeadItem, 'id' | 'createdAt' | 'updatedAt'>[]) => {
@@ -370,7 +404,7 @@ export function CrmView({
       XLSX.writeFile(workbook, `ADJS_Printbooth_Leads_${activeMonthObj.short}_${selectedYear}.xlsx`);
     } catch (err: any) {
       console.error('Export Excel failed:', err);
-      alert('Failed to export Excel file: ' + (err?.message || 'Error'));
+      setSyncError('Failed to export Excel file: ' + (err?.message || 'Error'));
     } finally {
       setIsExportingExcel(false);
     }
@@ -378,6 +412,19 @@ export function CrmView({
 
   return (
     <div className="space-y-5 font-sans">
+      {syncError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800">
+          <span>{syncError}</span>
+          <button
+            type="button"
+            onClick={() => setSyncError('')}
+            className="rounded-lg p-1 text-rose-500 hover:bg-rose-100 hover:text-rose-800 transition cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {/* Main View Mode Render */}
       {viewMode === 'month-selector' ? (
         <CrmMonthsView
@@ -481,22 +528,37 @@ export function CrmView({
             setSortBy={setSortBy}
             onUpdateStatus={handleUpdateStatus}
             onUpdateCalls={handleUpdateCalls}
-            onOpenNotes={(lead) => setActiveNotesLead(lead)}
+            onOpenNotes={handleOpenNotes}
+            onEditLead={handleEditLead}
             onDeleteLead={handleDeleteLead}
           />
         </div>
       )}
 
       {/* MODALS */}
-      {showAddLeadModal && (
+      {(showAddLeadModal || editingLead) && (
         <AddLeadModal
-          isOpen={showAddLeadModal}
-          onClose={() => setShowAddLeadModal(false)}
+          key={editingLead ? editingLead.id : 'add-new-lead'}
+          isOpen={showAddLeadModal || Boolean(editingLead)}
+          onClose={() => {
+            setShowAddLeadModal(false);
+            setEditingLead(null);
+          }}
           selectedMonthName={activeMonthObj.name}
           selectedYear={selectedYear}
-          defaultDate={`${selectedYear}-${selectedMonth}-01`}
+          defaultDate={(() => {
+            const now = new Date();
+            const isCurMonth =
+              selectedYear === String(now.getFullYear()) &&
+              selectedMonth === String(now.getMonth() + 1).padStart(2, '0');
+            return `${selectedYear}-${selectedMonth}-${
+              isCurMonth ? String(now.getDate()).padStart(2, '0') : '01'
+            }`;
+          })()}
           existingLeads={leads}
+          editingLead={editingLead}
           onSave={handleCreateLead}
+          onUpdate={handleUpdateLeadDetails}
         />
       )}
 

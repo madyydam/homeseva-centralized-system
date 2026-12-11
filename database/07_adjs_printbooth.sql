@@ -58,6 +58,21 @@ CREATE TABLE IF NOT EXISTS public.printbooth_daily_reports (
   CONSTRAINT printbooth_daily_reports_member_date_unique UNIQUE (member_id, report_date)
 );
 
+CREATE TABLE IF NOT EXISTS public.printbooth_leave_applications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'adjs',
+  member_id TEXT NOT NULL,
+  member_name TEXT NOT NULL,
+  member_role TEXT NOT NULL DEFAULT 'Coldcaller',
+  leave_date DATE NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending',
+  reviewed_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT printbooth_leave_member_date_unique UNIQUE (member_id, leave_date)
+);
+
 CREATE TABLE IF NOT EXISTS public.printbooth_crm_leads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id TEXT NOT NULL DEFAULT 'adjs',
@@ -115,9 +130,25 @@ CREATE TABLE IF NOT EXISTS public.printbooth_support_tickets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.crm_lead_daily_activities (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_slug TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  lead_id TEXT NOT NULL,
+  activity_date DATE NOT NULL,
+  is_new_lead BOOLEAN NOT NULL DEFAULT false,
+  has_call_touch BOOLEAN NOT NULL DEFAULT false,
+  actions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status_at_time TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT crm_lead_daily_activity_unique UNIQUE (business_slug, member_id, lead_id, activity_date)
+);
+
 -- 5. INDEXES
 CREATE INDEX IF NOT EXISTS idx_printbooth_reports_member_date ON public.printbooth_daily_reports(member_id, report_date);
 CREATE INDEX IF NOT EXISTS idx_printbooth_crm_leads_caller ON public.printbooth_crm_leads(telecaller_id);
 CREATE INDEX IF NOT EXISTS idx_printbooth_crm_leads_biz ON public.printbooth_crm_leads(business_id);
 CREATE INDEX IF NOT EXISTS idx_printbooth_orders_biz ON public.printbooth_machine_orders(business_id);
 CREATE INDEX IF NOT EXISTS idx_printbooth_tickets_biz ON public.printbooth_support_tickets(business_id);
+CREATE INDEX IF NOT EXISTS idx_crm_lead_daily_activities_lookup ON public.crm_lead_daily_activities(business_slug, member_id, activity_date);

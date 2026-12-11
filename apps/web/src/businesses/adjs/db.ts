@@ -15,13 +15,31 @@ const CRM_LEADS_STORAGE_KEY = `${DB_STORAGE_PREFIX}crm_leads_v1`;
 const ORDERS_STORAGE_KEY = `${DB_STORAGE_PREFIX}orders_v1`;
 const TICKETS_STORAGE_KEY = `${DB_STORAGE_PREFIX}tickets_v1`;
 
+async function safeParseJson<T = any>(res: Response): Promise<T | null> {
+  if (!res.ok) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 export class AdjsDatabase {
   private subscribers = new Set<() => void>();
+  private errorSubscribers = new Set<(message: string) => void>();
   private inMemoryCache: AdjsData = {
     leads: [],
     orders: [],
     tickets: [],
   };
+
+  private lastLeadsSerialized = '';
+  private lastOrdersSerialized = '';
+  private lastTicketsSerialized = '';
+
+  private inFlightLeadSyncs = new Map<string, Promise<PrintboothLeadItem[]>>();
+  private inFlightOrderSync: Promise<PrintboothMachineOrder[]> | null = null;
+  private inFlightTicketSync: Promise<PrintboothSupportTicket[]> | null = null;
 
   constructor() {
     this.hydrateFromStorage();
@@ -30,6 +48,19 @@ export class AdjsDatabase {
   subscribe(callback: () => void): () => void {
     this.subscribers.add(callback);
     return () => this.subscribers.delete(callback);
+  }
+
+  subscribeErrors(callback: (message: string) => void): () => void {
+    this.errorSubscribers.add(callback);
+    return () => this.errorSubscribers.delete(callback);
+  }
+
+  private notifyError(message: string) {
+    this.errorSubscribers.forEach((cb) => {
+      try {
+        cb(message);
+      } catch {}
+    });
   }
 
   private notifySubscribers() {
@@ -48,44 +79,59 @@ export class AdjsDatabase {
       const rawLeads = localStorage.getItem(CRM_LEADS_STORAGE_KEY);
       if (rawLeads) {
         this.inMemoryCache.leads = JSON.parse(rawLeads);
+        this.lastLeadsSerialized = rawLeads;
       }
       const rawOrders = localStorage.getItem(ORDERS_STORAGE_KEY);
       if (rawOrders) {
         this.inMemoryCache.orders = JSON.parse(rawOrders);
+        this.lastOrdersSerialized = rawOrders;
       }
       const rawTickets = localStorage.getItem(TICKETS_STORAGE_KEY);
       if (rawTickets) {
         this.inMemoryCache.tickets = JSON.parse(rawTickets);
+        this.lastTicketsSerialized = rawTickets;
       }
     } catch (e) {
       console.warn('Failed to hydrate ADJS database:', e);
     }
   }
 
-  private persistLeads() {
+  private persistLeads(preSerialized?: string) {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(CRM_LEADS_STORAGE_KEY, JSON.stringify(this.inMemoryCache.leads));
+      const payload = preSerialized ?? JSON.stringify(this.inMemoryCache.leads);
+      if (payload !== this.lastLeadsSerialized) {
+        this.lastLeadsSerialized = payload;
+        localStorage.setItem(CRM_LEADS_STORAGE_KEY, payload);
+      }
     } catch {
-      // Ignore
+      // Ignore storage quota errors
     }
   }
 
-  private persistOrders() {
+  private persistOrders(preSerialized?: string) {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(this.inMemoryCache.orders));
+      const payload = preSerialized ?? JSON.stringify(this.inMemoryCache.orders);
+      if (payload !== this.lastOrdersSerialized) {
+        this.lastOrdersSerialized = payload;
+        localStorage.setItem(ORDERS_STORAGE_KEY, payload);
+      }
     } catch {
-      // Ignore
+      // Ignore storage quota errors
     }
   }
 
-  private persistTickets() {
+  private persistTickets(preSerialized?: string) {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(this.inMemoryCache.tickets));
+      const payload = preSerialized ?? JSON.stringify(this.inMemoryCache.tickets);
+      if (payload !== this.lastTicketsSerialized) {
+        this.lastTicketsSerialized = payload;
+        localStorage.setItem(TICKETS_STORAGE_KEY, payload);
+      }
     } catch {
-      // Ignore
+      // Ignore storage quota errors
     }
   }
 
@@ -98,7 +144,7 @@ export class AdjsDatabase {
   }
 
   addCrmLead(lead: PrintboothLeadItem) {
-    this.inMemoryCache.leads.unshift(lead);
+    this.inMemoryCache.leads = [lead, ...this.inMemoryCache.leads];
     this.persistLeads();
     this.notifySubscribers();
 
@@ -109,110 +155,174 @@ export class AdjsDatabase {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(lead),
       })
-        .then((res) => res.json())
-        .then((resData) => {
-          if (resData.success && resData.lead?.id) {
-            const found = this.inMemoryCache.leads.find((l) => l.id === lead.id);
-            if (found) {
-              found.id = resData.lead.id;
+        .then(async (res) => {
+          const resData = (await res.json().catch(() => null)) as {
+            success?: boolean;
+            lead?: { id?: string };
+            error?: string;
+          } | null;
+          if (res.ok && resData?.success && resData.lead?.id) {
+            const targetId = resData.lead.id;
+            if (targetId !== lead.id) {
+              this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
+                l.id === lead.id ? { ...l, id: targetId } : l
+              );
               this.persistLeads();
+              this.notifySubscribers();
             }
-          } else if (!resData.success) {
+          } else if (!res.ok || (resData && !resData.success)) {
             // Rollback local cache if server rejected (e.g. duplicate phone 409)
             this.inMemoryCache.leads = this.inMemoryCache.leads.filter((l) => l.id !== lead.id);
             this.persistLeads();
             this.notifySubscribers();
+            this.notifyError(resData?.error || 'Could not save lead on server.');
           }
         })
-        .catch((err) => console.warn('Failed to sync printbooth lead to backend:', err));
+        .catch((err) => {
+          console.warn('Failed to sync printbooth lead to backend:', err);
+          this.notifyError('Network error saving lead.');
+        });
     }
   }
 
   updateCrmLead(id: string, updates: Partial<PrintboothLeadItem>) {
+    const previous = this.inMemoryCache.leads.find((l) => l.id === id);
     this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
       l.id === id ? { ...l, ...updates, updatedAt: new Date().toISOString() } : l
     );
     this.persistLeads();
     this.notifySubscribers();
 
-    // Async sync to PostgreSQL backend
     if (typeof window !== 'undefined') {
       fetch('/api/printbooth/crm-leads', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...updates }),
-      }).catch((err) => console.warn('Failed to sync update to backend:', err));
+      })
+        .then(async (res) => {
+          const data = await safeParseJson<{ success: boolean; lead?: PrintboothLeadItem }>(res);
+          if (data?.success && data.lead) {
+            this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
+              l.id === id ? data.lead! : l
+            );
+            this.persistLeads();
+            this.notifySubscribers();
+          } else if (!res.ok && previous) {
+            this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
+              l.id === id ? previous : l
+            );
+            this.persistLeads();
+            this.notifySubscribers();
+            this.notifyError('Failed to update lead on server.');
+          }
+        })
+        .catch((err) => console.warn('Failed to sync update to backend:', err));
     }
   }
 
   deleteCrmLead(id: string) {
-    this.inMemoryCache.leads = this.inMemoryCache.leads.filter((l) => l.id !== id);
+    const snapshot = this.inMemoryCache.leads;
+    this.inMemoryCache.leads = snapshot.filter((l) => l.id !== id);
     this.persistLeads();
     this.notifySubscribers();
 
-    // Async sync to PostgreSQL backend
     if (typeof window !== 'undefined') {
       fetch(`/api/printbooth/crm-leads?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-      }).catch((err) => console.warn('Failed to sync delete to backend:', err));
+      })
+        .then((res) => {
+          if (!res.ok) {
+            this.inMemoryCache.leads = snapshot;
+            this.persistLeads();
+            this.notifySubscribers();
+            this.notifyError('Failed to delete lead on server.');
+          }
+        })
+        .catch((err) => {
+          console.warn('Failed to sync delete to backend:', err);
+          this.notifyError('Network error deleting lead.');
+        });
     }
   }
 
   updateLeadNotes(id: string, notesList: [string, string, string, string, string]) {
-    this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
-      l.id === id ? { ...l, notesList, updatedAt: new Date().toISOString() } : l
-    );
-    this.persistLeads();
-    this.notifySubscribers();
-
-    // Async sync to backend
-    if (typeof window !== 'undefined') {
-      fetch('/api/printbooth/crm-leads', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, notesList }),
-      }).catch((err) => console.warn('Failed to sync notes to backend:', err));
-    }
+    this.updateCrmLead(id, { notesList });
   }
 
   batchAddCrmLeads(newLeads: PrintboothLeadItem[]) {
+    if (newLeads.length === 0) return;
+    const tempIds = new Set(newLeads.map((l) => l.id));
     this.inMemoryCache.leads = [...newLeads, ...this.inMemoryCache.leads];
     this.persistLeads();
     this.notifySubscribers();
 
-    // Async sync to backend
     if (typeof window !== 'undefined') {
       fetch('/api/printbooth/crm-leads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ leads: newLeads }),
-      }).catch((err) => console.warn('Failed to sync batch to backend:', err));
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => null)) as {
+            success?: boolean;
+            leads?: PrintboothLeadItem[];
+            error?: string;
+          } | null;
+          if (res.ok && data?.success && Array.isArray(data.leads)) {
+            const withoutTemp = this.inMemoryCache.leads.filter((l) => !tempIds.has(l.id));
+            this.inMemoryCache.leads = [...data.leads, ...withoutTemp];
+            this.persistLeads();
+            this.notifySubscribers();
+          } else if (!res.ok || (data && !data.success)) {
+            this.inMemoryCache.leads = this.inMemoryCache.leads.filter((l) => !tempIds.has(l.id));
+            this.persistLeads();
+            this.notifySubscribers();
+            this.notifyError(data?.error || 'Batch lead import failed on server.');
+          }
+        })
+        .catch((err) => {
+          console.warn('Failed to sync batch to backend:', err);
+          this.notifyError('Network error importing leads.');
+        });
     }
   }
 
   async syncFromBackend(telecallerId?: string): Promise<PrintboothLeadItem[]> {
     if (typeof window === 'undefined') return this.getCrmLeads(telecallerId);
-    try {
-      const url = telecallerId && telecallerId !== 'all'
-        ? `/api/printbooth/crm-leads?telecallerId=${encodeURIComponent(telecallerId)}`
-        : '/api/printbooth/crm-leads';
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.leads)) {
-        const nextLeads = telecallerId && telecallerId !== 'all'
-          ? [...data.leads, ...this.inMemoryCache.leads.filter((l) => l.telecallerId !== telecallerId)]
-          : data.leads;
-        if (JSON.stringify(this.inMemoryCache.leads) !== JSON.stringify(nextLeads)) {
-          this.inMemoryCache.leads = nextLeads;
-          this.persistLeads();
-          this.notifySubscribers();
+    const key = telecallerId && telecallerId !== 'all' ? telecallerId : '__all__';
+    const existingPromise = this.inFlightLeadSyncs.get(key);
+    if (existingPromise) return existingPromise;
+
+    const promise = (async () => {
+      try {
+        const url =
+          telecallerId && telecallerId !== 'all'
+            ? `/api/printbooth/crm-leads?telecallerId=${encodeURIComponent(telecallerId)}`
+            : '/api/printbooth/crm-leads';
+        const res = await fetch(url, { cache: 'no-store' });
+        const data = await safeParseJson<{ success: boolean; leads?: PrintboothLeadItem[] }>(res);
+        if (data?.success && Array.isArray(data.leads)) {
+          const nextLeads =
+            telecallerId && telecallerId !== 'all'
+              ? [...data.leads, ...this.inMemoryCache.leads.filter((l) => l.telecallerId !== telecallerId)]
+              : data.leads;
+          const nextSerialized = JSON.stringify(nextLeads);
+          if (this.lastLeadsSerialized !== nextSerialized) {
+            this.inMemoryCache.leads = nextLeads;
+            this.persistLeads(nextSerialized);
+            this.notifySubscribers();
+          }
         }
-        return this.getCrmLeads(telecallerId);
+      } catch (err) {
+        console.warn('Failed to sync printbooth leads from backend:', err);
+      } finally {
+        this.inFlightLeadSyncs.delete(key);
       }
-    } catch (err) {
-      console.warn('Failed to sync printbooth leads from backend:', err);
-    }
-    return this.getCrmLeads(telecallerId);
+      return this.getCrmLeads(telecallerId);
+    })();
+
+    this.inFlightLeadSyncs.set(key, promise);
+    return promise;
   }
 
   // --- ORDERS API ---
@@ -221,7 +331,7 @@ export class AdjsDatabase {
   }
 
   addOrder(order: PrintboothMachineOrder) {
-    this.inMemoryCache.orders.unshift(order);
+    this.inMemoryCache.orders = [order, ...this.inMemoryCache.orders];
     this.persistOrders();
     this.notifySubscribers();
 
@@ -231,14 +341,14 @@ export class AdjsDatabase {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(order),
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.order?.id) {
-            const found = this.inMemoryCache.orders.find((o) => o.id === order.id);
-            if (found) {
-              found.id = data.order.id;
-              this.persistOrders();
-            }
+        .then(async (res) => {
+          const data = await safeParseJson<{ success: boolean; order?: { id?: string } }>(res);
+          if (data?.success && data.order?.id && data.order.id !== order.id) {
+            const targetId = data.order.id;
+            this.inMemoryCache.orders = this.inMemoryCache.orders.map((o) =>
+              o.id === order.id ? { ...o, id: targetId } : o
+            );
+            this.persistOrders();
           }
         })
         .catch((err) => console.warn('Failed to sync order to backend:', err));
@@ -274,20 +384,29 @@ export class AdjsDatabase {
 
   async syncOrdersFromBackend(): Promise<PrintboothMachineOrder[]> {
     if (typeof window === 'undefined') return this.getOrders();
-    try {
-      const res = await fetch('/api/printbooth/orders');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
-        if (JSON.stringify(this.inMemoryCache.orders) !== JSON.stringify(data.orders)) {
-          this.inMemoryCache.orders = data.orders;
-          this.persistOrders();
-          this.notifySubscribers();
+    if (this.inFlightOrderSync) return this.inFlightOrderSync;
+
+    this.inFlightOrderSync = (async () => {
+      try {
+        const res = await fetch('/api/printbooth/orders', { cache: 'no-store' });
+        const data = await safeParseJson<{ success: boolean; orders?: PrintboothMachineOrder[] }>(res);
+        if (data?.success && Array.isArray(data.orders)) {
+          const nextSerialized = JSON.stringify(data.orders);
+          if (this.lastOrdersSerialized !== nextSerialized) {
+            this.inMemoryCache.orders = data.orders;
+            this.persistOrders(nextSerialized);
+            this.notifySubscribers();
+          }
         }
+      } catch (err) {
+        console.warn('Failed to sync orders from backend:', err);
+      } finally {
+        this.inFlightOrderSync = null;
       }
-    } catch (err) {
-      console.warn('Failed to sync orders from backend:', err);
-    }
-    return this.getOrders();
+      return this.getOrders();
+    })();
+
+    return this.inFlightOrderSync;
   }
 
   // --- SUPPORT TICKETS API ---
@@ -296,7 +415,7 @@ export class AdjsDatabase {
   }
 
   addTicket(ticket: PrintboothSupportTicket) {
-    this.inMemoryCache.tickets.unshift(ticket);
+    this.inMemoryCache.tickets = [ticket, ...this.inMemoryCache.tickets];
     this.persistTickets();
     this.notifySubscribers();
 
@@ -306,14 +425,14 @@ export class AdjsDatabase {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(ticket),
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.ticket?.id) {
-            const found = this.inMemoryCache.tickets.find((t) => t.id === ticket.id);
-            if (found) {
-              found.id = data.ticket.id;
-              this.persistTickets();
-            }
+        .then(async (res) => {
+          const data = await safeParseJson<{ success: boolean; ticket?: { id?: string } }>(res);
+          if (data?.success && data.ticket?.id && data.ticket.id !== ticket.id) {
+            const targetId = data.ticket.id;
+            this.inMemoryCache.tickets = this.inMemoryCache.tickets.map((t) =>
+              t.id === ticket.id ? { ...t, id: targetId } : t
+            );
+            this.persistTickets();
           }
         })
         .catch((err) => console.warn('Failed to sync ticket to backend:', err));
@@ -345,22 +464,30 @@ export class AdjsDatabase {
 
   async syncTicketsFromBackend(): Promise<PrintboothSupportTicket[]> {
     if (typeof window === 'undefined') return this.getTickets();
-    try {
-      const res = await fetch('/api/printbooth/tickets');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.tickets)) {
-        if (JSON.stringify(this.inMemoryCache.tickets) !== JSON.stringify(data.tickets)) {
-          this.inMemoryCache.tickets = data.tickets;
-          this.persistTickets();
-          this.notifySubscribers();
+    if (this.inFlightTicketSync) return this.inFlightTicketSync;
+
+    this.inFlightTicketSync = (async () => {
+      try {
+        const res = await fetch('/api/printbooth/tickets', { cache: 'no-store' });
+        const data = await safeParseJson<{ success: boolean; tickets?: PrintboothSupportTicket[] }>(res);
+        if (data?.success && Array.isArray(data.tickets)) {
+          const nextSerialized = JSON.stringify(data.tickets);
+          if (this.lastTicketsSerialized !== nextSerialized) {
+            this.inMemoryCache.tickets = data.tickets;
+            this.persistTickets(nextSerialized);
+            this.notifySubscribers();
+          }
         }
+      } catch (err) {
+        console.warn('Failed to sync tickets from backend:', err);
+      } finally {
+        this.inFlightTicketSync = null;
       }
-    } catch (err) {
-      console.warn('Failed to sync tickets from backend:', err);
-    }
-    return this.getTickets();
+      return this.getTickets();
+    })();
+
+    return this.inFlightTicketSync;
   }
 }
 
 export const adjsDb = new AdjsDatabase();
-

@@ -159,7 +159,8 @@ export const CrmMonthsView = memo(function CrmMonthsView({
             <button
               type="button"
               onClick={() => {
-                setNewLeadDate(`${selectedYear}-${selectedMonth}-15`);
+                const d = new Date();
+                setNewLeadDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
                 setShowAddLeadModal(true);
               }}
               className="inline-flex items-center space-x-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 px-3 py-1 text-xs font-black text-white shadow-2xs transition cursor-pointer"
@@ -193,7 +194,10 @@ export const CrmMonthsView = memo(function CrmMonthsView({
               notInterested: 0,
               notPicked: 0,
             };
-            const isCurrentMonth = selectedYear === '2026' && m.value === '10';
+            const now = new Date();
+            const currentYearStr = String(now.getFullYear());
+            const currentMonthStr = String(now.getMonth() + 1).padStart(2, '0');
+            const isCurrentMonth = selectedYear === currentYearStr && m.value === currentMonthStr;
             const conversionPct =
               stats.total > 0 ? ((stats.converted / stats.total) * 100).toFixed(1) : '0';
             const conversionNum = Number(conversionPct);

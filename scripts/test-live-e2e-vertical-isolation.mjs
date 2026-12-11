@@ -82,9 +82,9 @@ async function runTest() {
     method: 'POST',
     body: {
       username: 'madyydam',
-      password: 'ChangeMe@123',
-      pin4: '1234',
-      pin8: '12345678',
+      password: process.env.SUPER_ADMIN_PASSWORD || 'Msd@7821',
+      pin4: process.env.SUPER_ADMIN_PIN4 || '7821',
+      pin8: process.env.SUPER_ADMIN_PIN8 || '78200145',
     },
   });
 

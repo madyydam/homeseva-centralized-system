@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import {
   LayoutDashboard,
@@ -28,15 +28,18 @@ import {
   PhoneCall,
   PanelLeftClose,
   PanelLeftOpen,
+  CalendarCheck,
+  X,
 } from 'lucide-react';
 import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
 import { BusinessDashboardProps } from '../types';
 import { adjsConfig } from './config';
 import { adjsDb } from './db';
-import { PrintboothMachineOrder, PrintboothSupportTicket, KioskModelType } from './types';
+import { PrintboothLeadItem, PrintboothMachineOrder, PrintboothSupportTicket, KioskModelType } from './types';
 import { KIOSK_MODELS } from './crm/crmUtils';
 import { CrmView } from './CrmView';
 import { ColdcallerDashboard } from './ColdcallerDashboard';
+import { OwnerAttendanceView, CompanyStaffMember } from './OwnerAttendanceView';
 import { DeveloperWorkspace } from './DeveloperWorkspace';
 import { DispatchChallanModal } from './DispatchChallanModal';
 import { SupportTicketModal } from './SupportTicketModal';
@@ -56,11 +59,14 @@ function EnterpriseDashboard({
 
   // Developer view default
   const defaultTab = isDeveloper ? 'software' : isStaff ? 'orders' : 'overview';
-  const [activeTab, setActiveTab] = useState<'overview' | 'crm' | 'orders' | 'software' | 'support'>(defaultTab);
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'crm' | 'attendance' | 'orders' | 'software' | 'support'
+  >(defaultTab);
 
   const { isSidebarCollapsed, toggleSidebar } = useSidebarCollapse();
 
-  const [leadsCount, setLeadsCount] = useState(0);
+  const [leads, setLeads] = useState<PrintboothLeadItem[]>([]);
+  const leadsCount = leads.length;
   const [orders, setOrders] = useState<PrintboothMachineOrder[]>([]);
   const [tickets, setTickets] = useState<PrintboothSupportTicket[]>([]);
 
@@ -76,11 +82,22 @@ function EnterpriseDashboard({
   const [orderCity, setOrderCity] = useState('');
   const [orderPrice, setOrderPrice] = useState('285000');
 
-  const refreshData = () => {
-    setLeadsCount(adjsDb.getCrmLeads().length);
+  const refreshData = useCallback(() => {
+    setLeads([...adjsDb.getCrmLeads()]);
     setOrders([...adjsDb.getOrders()]);
     setTickets([...adjsDb.getTickets()]);
-  };
+  }, []);
+
+  useEffect(() => {
+    const allowed: Array<typeof activeTab> = isDeveloper
+      ? ['software']
+      : isStaff
+      ? ['orders', 'support']
+      : ['overview', 'crm', 'attendance', 'orders', 'software', 'support'];
+    if (!allowed.includes(activeTab)) {
+      setActiveTab(allowed[0]!);
+    }
+  }, [isDeveloper, isStaff, activeTab]);
 
   useEffect(() => {
     refreshData();
@@ -90,42 +107,65 @@ function EnterpriseDashboard({
     adjsDb.syncOrdersFromBackend();
     adjsDb.syncTicketsFromBackend();
     return () => unsub();
-  }, []);
+  }, [refreshData]);
 
   // Cold Caller Inspection State for Owner / Manager
   const [inspectingCaller, setInspectingCaller] = useState<{ id: string; name: string; email: string } | null>(null);
   const [callerSubTab, setCallerSubTab] = useState<'annual' | 'sheet' | 'follow-up' | 'converted'>('annual');
   const [coldCallersList, setColdCallersList] = useState<Array<{ id: string; name: string; email: string }>>([]);
+  const [companyMembers, setCompanyMembers] = useState<CompanyStaffMember[]>([]);
+  const [isLoadingMembers, setIsLoadingMembers] = useState<boolean>(true);
+  const [membersError, setMembersError] = useState<string>('');
+
+  const loadMembers = useCallback(async (signal?: AbortSignal) => {
+    setIsLoadingMembers(true);
+    setMembersError('');
+    try {
+      const res = await fetch('/api/business/adjs/members', {
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+      const resData = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      if (res.ok && resData?.success && Array.isArray(resData.members)) {
+        setCompanyMembers(resData.members);
+        const callers = resData.members.filter((m: any) => {
+          const r = (m.role_id || '').toLowerCase();
+          return r.includes('caller') || r.includes('telecaller');
+        });
+        setColdCallersList(
+          callers.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            email: c.email,
+          }))
+        );
+      } else {
+        setMembersError(resData?.error || 'Failed to load team directory');
+      }
+    } catch {
+      if (!signal?.aborted) {
+        setMembersError('Network error loading team directory');
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoadingMembers(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    fetch('/api/members?businessSlug=adjs')
-      .then((res) => res.json())
-      .then((resData) => {
-        if (resData.success && Array.isArray(resData.members)) {
-          const callers = resData.members.filter((m: any) => {
-            const r = (m.role_id || '').toLowerCase();
-            return r.includes('caller') || r.includes('telecaller');
-          });
-          if (callers.length > 0) {
-            setColdCallersList(
-              callers.map((c: any) => ({
-                id: c.id,
-                name: c.name,
-                email: c.email,
-              }))
-            );
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
+    const controller = new AbortController();
+    loadMembers(controller.signal);
+    return () => controller.abort();
+  }, [loadMembers]);
 
   const displayedCallers = useMemo(() => {
     const map = new Map<string, { id: string; name: string; email: string }>();
     coldCallersList.forEach((c) => map.set(c.id, c));
 
     // Also pick up any caller IDs present in actual leads
-    adjsDb.getCrmLeads().forEach((l: any) => {
+    leads.forEach((l) => {
       if (l.telecallerId && !map.has(l.telecallerId)) {
         map.set(l.telecallerId, {
           id: l.telecallerId,
@@ -136,10 +176,33 @@ function EnterpriseDashboard({
     });
 
     return Array.from(map.values());
-  }, [coldCallersList]);
+  }, [coldCallersList, leads]);
 
-  const totalMachineRevenue = orders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
-  const activeDispatches = orders.filter((o) => o.stage === 'Dispatched' || o.stage === 'Assembled & Tested').length;
+  const callerStatsById = useMemo(() => {
+    const map = new Map<string, { total: number; converted: number; followups: number }>();
+    for (const l of leads) {
+      if (!l.telecallerId) continue;
+      let entry = map.get(l.telecallerId);
+      if (!entry) {
+        entry = { total: 0, converted: 0, followups: 0 };
+        map.set(l.telecallerId, entry);
+      }
+      entry.total++;
+      if (l.status === 'Converted') entry.converted++;
+      else if (l.status === 'Follow-up') entry.followups++;
+    }
+    return map;
+  }, [leads]);
+
+  const { totalMachineRevenue, activeDispatches } = useMemo(() => {
+    let rev = 0;
+    let disp = 0;
+    for (const o of orders) {
+      rev += Number(o.totalAmount) || 0;
+      if (o.stage === 'Dispatched' || o.stage === 'Assembled & Tested') disp++;
+    }
+    return { totalMachineRevenue: rev, activeDispatches: disp };
+  }, [orders]);
 
   const handleCreateOrder = (e: React.FormEvent) => {
     e.preventDefault();
@@ -248,9 +311,9 @@ function EnterpriseDashboard({
                 {(isOwner || isManager) && (
                   <button
                     onClick={() => setActiveTab('crm')}
-                    title={isSidebarCollapsed ? `Centralized CRM (${leadsCount})` : undefined}
+                    title={isSidebarCollapsed ? 'Centralized CRM' : undefined}
                     className={`w-full flex items-center rounded-xl transition ${
-                      isSidebarCollapsed ? 'justify-center p-2.5 relative' : 'space-x-2.5 px-3 py-2 text-xs font-semibold'
+                      isSidebarCollapsed ? 'justify-center p-2.5' : 'space-x-2.5 px-3 py-2 text-xs font-semibold'
                     } ${
                       activeTab === 'crm'
                         ? 'bg-blue-50/90 text-blue-900 border border-blue-200/90 font-bold shadow-2xs'
@@ -258,21 +321,24 @@ function EnterpriseDashboard({
                     }`}
                   >
                     <Users className="h-4 w-4 text-blue-600 shrink-0" />
-                    {!isSidebarCollapsed ? (
-                      <>
-                        <span>Centralized CRM</span>
-                        <span className="ml-auto rounded-full bg-blue-100 text-blue-800 px-1.5 text-[10px] font-mono font-bold">
-                          {leadsCount}
-                        </span>
-                      </>
-                    ) : (
-                      leadsCount > 0 && (
-                        <span className="absolute top-1 right-1 flex h-2 w-2">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
-                        </span>
-                      )
-                    )}
+                    {!isSidebarCollapsed && <span>Centralized CRM</span>}
+                  </button>
+                )}
+
+                {(isOwner || isManager) && (
+                  <button
+                    onClick={() => setActiveTab('attendance')}
+                    title={isSidebarCollapsed ? 'Attendance' : undefined}
+                    className={`w-full flex items-center rounded-xl transition ${
+                      isSidebarCollapsed ? 'justify-center p-2.5' : 'space-x-2.5 px-3 py-2 text-xs font-semibold'
+                    } ${
+                      activeTab === 'attendance'
+                        ? 'bg-blue-50/90 text-blue-900 border border-blue-200/90 font-bold shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <CalendarCheck className="h-4 w-4 text-blue-600 shrink-0" />
+                    {!isSidebarCollapsed && <span>Attendance</span>}
                   </button>
                 )}
 
@@ -617,10 +683,11 @@ function EnterpriseDashboard({
                   </div>
 
                   <CrmView
+                    key={inspectingCaller.id}
                     telecallerId={inspectingCaller.id}
                     telecallerName={inspectingCaller.name}
                     telecallerEmail={inspectingCaller.email}
-                    initialViewMode={callerSubTab === 'sheet' ? 'month-sheet' : 'month-selector'}
+                    initialViewMode={callerSubTab === 'annual' ? 'month-selector' : 'month-sheet'}
                     initialStatusFilter={
                       callerSubTab === 'follow-up'
                         ? 'followup'
@@ -677,10 +744,9 @@ function EnterpriseDashboard({
                       </div>
                     ) : (
                       displayedCallers.map((caller) => {
-                        const allLeads = adjsDb.getCrmLeads();
-                        const callerLeads = allLeads.filter((l) => l.telecallerId === caller.id);
-                        const converted = callerLeads.filter((l) => l.status === 'Converted').length;
-                        const followups = callerLeads.filter((l) => l.status === 'Follow-up').length;
+                        const stats = callerStatsById.get(caller.id) || { total: 0, converted: 0, followups: 0 };
+                        const converted = stats.converted;
+                        const followups = stats.followups;
 
                         return (
                           <div
@@ -692,9 +758,9 @@ function EnterpriseDashboard({
                             className="group relative bg-white border border-slate-200/90 hover:border-blue-400 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all duration-200 cursor-pointer flex flex-col justify-between"
                           >
                             <div>
-                              <div className="flex items-start justify-between">
-                                <div className="flex items-center space-x-3">
-                                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-sm font-black text-white shadow-xs group-hover:scale-105 transition-transform">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center space-x-3 min-w-0 flex-1">
+                                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-sm font-black text-white shadow-xs group-hover:scale-105 transition-transform">
                                     {(caller.name || 'CC')
                                       .trim()
                                       .split(/\s+/)
@@ -704,23 +770,25 @@ function EnterpriseDashboard({
                                       .join('')
                                       .toUpperCase() || 'CC'}
                                   </div>
-                                  <div className="min-w-0">
-                                    <h3 className="text-sm font-black text-slate-900 truncate group-hover:text-blue-800 transition-colors">
-                                      {caller.name}
-                                    </h3>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <h3 className="text-sm font-black text-slate-900 truncate group-hover:text-blue-800 transition-colors">
+                                        {caller.name}
+                                      </h3>
+                                      <span className="shrink-0 inline-flex items-center rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-mono font-black text-blue-800">
+                                        {stats.total} Leads
+                                      </span>
+                                    </div>
                                     {caller.email ? (
-                                      <p className="text-[11px] font-mono text-slate-500 truncate">{caller.email}</p>
+                                      <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">{caller.email}</p>
                                     ) : null}
                                   </div>
                                 </div>
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                                  Allotted Staff
-                                </span>
                               </div>
 
                             <div className="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-slate-100 text-center">
                               <div className="bg-slate-50 rounded-lg p-2">
-                                <span className="block text-xs font-black text-slate-900">{callerLeads.length}</span>
+                                <span className="block text-xs font-black text-slate-900">{stats.total}</span>
                                 <span className="block text-[9.5px] font-medium text-slate-500">Leads</span>
                               </div>
                               <div className="bg-emerald-50 rounded-lg p-2">
@@ -745,6 +813,16 @@ function EnterpriseDashboard({
                 </div>
               )}
             </div>
+          )}
+
+          {/* 2B. ATTENDANCE LOGS TAB (OWNER / MANAGER) */}
+          {activeTab === 'attendance' && (
+            <OwnerAttendanceView
+              members={companyMembers}
+              isLoadingMembers={isLoadingMembers}
+              membersError={membersError}
+              onRetryMembers={() => loadMembers()}
+            />
           )}
 
           {/* 3. MACHINE ORDERS & DISPATCH TAB */}
@@ -930,7 +1008,17 @@ function EnterpriseDashboard({
       {showOrderModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 text-slate-900">
-            <h3 className="text-base font-extrabold text-slate-900 mb-3">Record Direct Machine Sale</h3>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-extrabold text-slate-900">Record Direct Machine Sale</h3>
+              <button
+                type="button"
+                onClick={() => setShowOrderModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <form onSubmit={handleCreateOrder} className="space-y-3 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Merchant / Contact Name *</label>
@@ -1056,8 +1144,6 @@ export default function AdjsDashboard(props: BusinessDashboardProps) {
   let role = props.role;
   if (!role && typeof window !== 'undefined') {
     try {
-      // Canonical session cookie: homeseva_user_session
-      const hasUserSession = typeof document !== 'undefined' && document.cookie.includes('homeseva_user_session');
       const cached =
         localStorage.getItem('homeseva_session_adjs') ||
         localStorage.getItem('homeseva_session_printbooth') ||

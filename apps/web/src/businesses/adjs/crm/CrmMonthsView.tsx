@@ -1,7 +1,8 @@
 'use client';
 
-import { Calendar, ChevronRight, TrendingUp, Users, CheckCircle2, BarChart2, Award, Target, ArrowRight } from 'lucide-react';
-import { MONTHS_LIST, AVAILABLE_YEARS, normalizeDateToYMD } from './crmUtils';
+import { memo, useMemo } from 'react';
+import { Calendar, TrendingUp, Users, CheckCircle2, BarChart2, Award, Target, ArrowRight } from 'lucide-react';
+import { MONTHS_LIST, AVAILABLE_YEARS, normalizeDateToYMD, normalizeStatus } from './crmUtils';
 import { PrintboothLeadItem } from '../types';
 
 interface CrmMonthsViewProps {
@@ -11,52 +12,103 @@ interface CrmMonthsViewProps {
   onSelectMonth: (monthValue: string) => void;
 }
 
-export function CrmMonthsView({
+export const CrmMonthsView = memo(function CrmMonthsView({
   selectedYear,
   setSelectedYear,
   leads,
   onSelectMonth,
 }: CrmMonthsViewProps) {
-  // Filter leads for the selected year
-  const yearLeads = leads.filter((l) => {
-    const ymd = normalizeDateToYMD(l.leadDate);
-    return ymd ? ymd.startsWith(`${selectedYear}-`) : (l.leadDate || '').startsWith(selectedYear);
-  });
+  const { currentYear, currentMonth } = useMemo(() => {
+    const now = new Date();
+    return {
+      currentYear: String(now.getFullYear()),
+      currentMonth: String(now.getMonth() + 1).padStart(2, '0'),
+    };
+  }, []);
 
-  const yearTotal = yearLeads.length;
-  const yearConverted = yearLeads.filter((l) => l.status === 'Converted').length;
-  const annualConvRate = yearTotal > 0 ? ((yearConverted / yearTotal) * 100).toFixed(1) : '0';
-  const monthlyAverageLeads = (yearTotal / 12).toFixed(1);
-  const monthlyAverageConverted = (yearConverted / 12).toFixed(1);
+  // Single-pass O(N) aggregation across all 12 months of selectedYear
+  const {
+    yearTotal,
+    yearConverted,
+    annualConvRate,
+    monthlyAverageLeads,
+    monthlyAverageConverted,
+    monthsData,
+    maxMonthTotal,
+  } = useMemo(() => {
+    const buckets: Record<
+      string,
+      {
+        total: number;
+        converted: number;
+        interested: number;
+        followUp: number;
+        notPicked: number;
+        notInterested: number;
+      }
+    > = {};
 
-  // Compute monthly stats for all 12 months
-  const monthsData = MONTHS_LIST.map((m) => {
-    const monthLeads = yearLeads.filter((l) => {
+    for (const m of MONTHS_LIST) {
+      buckets[m.value] = {
+        total: 0,
+        converted: 0,
+        interested: 0,
+        followUp: 0,
+        notPicked: 0,
+        notInterested: 0,
+      };
+    }
+
+    let totalInYear = 0;
+    let convertedInYear = 0;
+
+    for (const l of leads) {
       const ymd = normalizeDateToYMD(l.leadDate);
-      return ymd ? ymd.slice(5, 7) === m.value : (l.leadDate || '').split('-')[1] === m.value;
+      const yr = ymd ? ymd.slice(0, 4) : (l.leadDate || '').slice(0, 4);
+      if (yr !== selectedYear) continue;
+
+      const mo = ymd ? ymd.slice(5, 7) : (l.leadDate || '').split('-')[1] || '';
+      const bucket = buckets[mo];
+      totalInYear++;
+
+      const norm = normalizeStatus(l.status);
+      if (norm === 'converted') convertedInYear++;
+
+      if (bucket) {
+        bucket.total++;
+        if (norm === 'converted') bucket.converted++;
+        else if (norm === 'interested') bucket.interested++;
+        else if (norm === 'followup') bucket.followUp++;
+        else if (norm === 'notpicked') bucket.notPicked++;
+        else if (norm === 'notinterested') bucket.notInterested++;
+      }
+    }
+
+    const computedMonths = MONTHS_LIST.map((m) => {
+      const b = buckets[m.value]!;
+      const rate = b.total > 0 ? Math.round((b.converted / b.total) * 100) : 0;
+      return {
+        ...m,
+        ...b,
+        rate,
+      };
     });
 
-    const total = monthLeads.length;
-    const converted = monthLeads.filter((l) => l.status === 'Converted').length;
-    const interested = monthLeads.filter((l) => l.status === 'Interested').length;
-    const followUp = monthLeads.filter((l) => l.status === 'Follow-up').length;
-    const notPicked = monthLeads.filter((l) => l.status === 'Not Picked').length;
-    const notInterested = monthLeads.filter((l) => l.status === 'Not Interested').length;
-    const rate = total > 0 ? Math.round((converted / total) * 100) : 0;
+    let maxT = 5;
+    for (const m of computedMonths) {
+      if (m.total > maxT) maxT = m.total;
+    }
 
     return {
-      ...m,
-      total,
-      converted,
-      interested,
-      followUp,
-      notPicked,
-      notInterested,
-      rate,
+      yearTotal: totalInYear,
+      yearConverted: convertedInYear,
+      annualConvRate: totalInYear > 0 ? ((convertedInYear / totalInYear) * 100).toFixed(1) : '0',
+      monthlyAverageLeads: (totalInYear / 12).toFixed(1),
+      monthlyAverageConverted: (convertedInYear / 12).toFixed(1),
+      monthsData: computedMonths,
+      maxMonthTotal: maxT,
     };
-  });
-
-  const maxMonthTotal = Math.max(...monthsData.map((m) => m.total), 5);
+  }, [leads, selectedYear]);
 
   return (
     <div className="space-y-6 font-sans">
@@ -106,7 +158,9 @@ export function CrmMonthsView({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {monthsData.map((m) => {
-            const isCurrentMonth = selectedYear === '2026' && m.value === '10';
+            const isCurrentMonth =
+              selectedYear === currentYear &&
+              m.value === currentMonth;
 
             return (
               <div
@@ -421,4 +475,4 @@ export function CrmMonthsView({
       </div>
     </div>
   );
-}
+});

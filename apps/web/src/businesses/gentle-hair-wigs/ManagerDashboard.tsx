@@ -59,15 +59,8 @@ const CrmView = dynamic(() => import('./CrmView').then((m) => m.CrmView), {
   ssr: true,
 });
 
-const DailyReportingView = dynamic(() => import('./DailyReportingView').then((m) => m.DailyReportingView), {
-  loading: () => (
-    <div className="flex flex-col items-center justify-center min-h-[350px] space-y-3 bg-white rounded-xl border border-slate-200/80 p-8 shadow-xs">
-      <div className="w-8 h-8 rounded-full border-2 border-amber-600 border-t-transparent animate-spin" />
-      <span className="text-xs font-bold text-slate-500">Loading Daily Reporting...</span>
-    </div>
-  ),
-  ssr: true,
-});
+import { DailyReportingView } from '../adjs/DailyReportingView';
+import { OwnerAttendanceView, CompanyStaffMember } from '../adjs/OwnerAttendanceView';
 
 const SopView = dynamic(() => import('./SopView').then((m) => m.SopView), {
   loading: () => (
@@ -94,16 +87,6 @@ const GoogleSheetsView = dynamic(() => import('./GoogleSheetsView').then((m) => 
     <div className="flex flex-col items-center justify-center min-h-[300px] space-y-2 bg-white rounded-xl border border-slate-200 p-8">
       <div className="w-6 h-6 rounded-full border-2 border-slate-600 border-t-transparent animate-spin" />
       <span className="text-xs font-semibold text-slate-400">Loading Google Sheets...</span>
-    </div>
-  ),
-  ssr: false,
-});
-
-const TeamAttendanceView = dynamic(() => import('./TeamAttendanceView').then((m) => m.TeamAttendanceView), {
-  loading: () => (
-    <div className="flex flex-col items-center justify-center min-h-[300px] space-y-2 bg-white rounded-xl border border-slate-200 p-8 shadow-xs">
-      <div className="w-8 h-8 rounded-full border-2 border-amber-600 border-t-transparent animate-spin" />
-      <span className="text-xs font-bold text-slate-500">Loading Team Attendance &amp; Reporting...</span>
     </div>
   ),
   ssr: false,
@@ -201,8 +184,14 @@ export function ManagerDashboard({
   }, [role]);
 
   const userRole = currentRole;
+  const userRoleLower = userRole.trim().toLowerCase();
   const isColdCaller =
-    userRole.toLowerCase().includes('cold') || userRole.toLowerCase().includes('telecaller');
+    userRoleLower.includes('cold') || userRoleLower.includes('telecaller');
+  const isOwnerOrManager =
+    userRoleLower.includes('own') ||
+    userRoleLower.includes('partner') ||
+    userRoleLower.includes('manag') ||
+    userRoleLower.includes('exec');
 
   // Navigation tab state - if Cold Caller, strictly locked to 'crm'
   const [activeTab, setActiveTab] = useState<
@@ -246,31 +235,70 @@ export function ManagerDashboard({
 
   // Cold Caller Inspection State for Owner / Manager
   const [inspectingCaller, setInspectingCaller] = useState<{ id: string; name: string; email: string } | null>(null);
-  const [callerSubTab, setCallerSubTab] = useState<'annual' | 'sheet' | 'follow-up' | 'converted' | 'daily-reporting'>('annual');
+  const [callerSubTab, setCallerSubTab] = useState<'annual' | 'sheet' | 'follow-up' | 'converted'>('annual');
   const [coldCallersList, setColdCallersList] = useState<Array<{ id: string; name: string; email: string }>>([]);
+  const [companyMembers, setCompanyMembers] = useState<CompanyStaffMember[]>([]);
+  const [isLoadingMembers, setIsLoadingMembers] = useState<boolean>(true);
+  const [membersError, setMembersError] = useState<string>('');
+
+  const loadMembers = useCallback(async (signal?: AbortSignal) => {
+    setIsLoadingMembers(true);
+    setMembersError('');
+    try {
+      const res = await fetch('/api/business/gentle-hair-wigs/members', {
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+      const resData = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      if (res.ok && resData?.success && Array.isArray(resData.members)) {
+        setCompanyMembers(resData.members);
+        const callers = resData.members.filter((m: any) => {
+          const r = (m.role_id || '').toLowerCase();
+          return r.includes('caller') || r.includes('telecaller');
+        });
+        setColdCallersList(
+          callers.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            email: c.email,
+          }))
+        );
+      } else {
+        setMembersError(resData?.error || 'Failed to load studio members directory');
+      }
+    } catch {
+      if (!signal?.aborted) {
+        setMembersError('Network error loading studio members directory');
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoadingMembers(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    fetch('/api/members?businessSlug=gentle-hair-wigs')
-      .then((res) => res.json())
-      .then((resData) => {
-        if (resData.success && Array.isArray(resData.members)) {
-          const callers = resData.members.filter((m: any) => {
-            const r = (m.role_id || '').toLowerCase();
-            return r.includes('caller') || r.includes('telecaller');
-          });
-          if (callers.length > 0) {
-            setColdCallersList(
-              callers.map((c: any) => ({
-                id: c.id,
-                name: c.name,
-                email: c.email,
-              }))
-            );
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
+    const controller = new AbortController();
+    loadMembers(controller.signal);
+    return () => controller.abort();
+  }, [loadMembers]);
+
+  const callerStatsById = useMemo(() => {
+    const map = new Map<string, { total: number; converted: number; followups: number }>();
+    for (const l of data.crmLeads || []) {
+      if (!l.telecallerId) continue;
+      let entry = map.get(l.telecallerId);
+      if (!entry) {
+        entry = { total: 0, converted: 0, followups: 0 };
+        map.set(l.telecallerId, entry);
+      }
+      entry.total++;
+      if (l.status === 'Converted') entry.converted++;
+      else if (l.status === 'Follow-up') entry.followups++;
+    }
+    return map;
+  }, [data.crmLeads]);
 
   const displayedCallers = useMemo(() => {
     const map = new Map<string, { id: string; name: string; email: string }>();
@@ -1473,7 +1501,6 @@ export function ManagerDashboard({
                       { id: 'sheet', label: 'Monthly Leads Sheet', sub: 'Spreadsheet & call notes', icon: FileSpreadsheet },
                       { id: 'follow-up', label: 'Scheduled Follow-ups', sub: 'Due callback pipeline', icon: Clock },
                       { id: 'converted', label: 'Converted Clients', sub: 'Studio order handoffs', icon: CheckCircle2 },
-                      { id: 'daily-reporting', label: 'Daily Reporting', sub: 'Punch in/out & attendance', icon: ClipboardCheck },
                     ].map((tab) => {
                       const Icon = tab.icon;
                       const isActive = callerSubTab === tab.id;
@@ -1496,37 +1523,29 @@ export function ManagerDashboard({
                   </div>
 
                   {/* Render Tab Content Scoped to Inspecting Caller */}
-                  {callerSubTab === 'daily-reporting' ? (
-                    <DailyReportingView
-                      branch="all"
-                      currentTelecallerId={inspectingCaller.id}
-                      currentTelecallerName={inspectingCaller.name}
-                      onReportUpdated={refreshData}
-                    />
-                  ) : (
-                    <CrmView
-                      branch="all"
-                      telecallerId={inspectingCaller.id}
-                      telecallerName={inspectingCaller.name}
-                      telecallerEmail={inspectingCaller.email}
-                      initialViewMode={callerSubTab === 'sheet' ? 'month-sheet' : 'month-selector'}
-                      initialStatusFilter={
-                        callerSubTab === 'follow-up'
-                          ? 'Follow-up'
-                          : callerSubTab === 'converted'
-                          ? 'Converted'
-                          : 'all'
-                      }
-                      crmLeads={data.crmLeads || []}
-                      callLogs={data.callLogs || []}
-                      onRefresh={refreshData}
-                      onConvertToOrder={(clientName: string, phone: string) => {
-                        setClientNameInput(clientName?.trim() || "Don't know");
-                        setPhoneInput(phone);
-                        setShowOrderModal(true);
-                      }}
-                    />
-                  )}
+                  <CrmView
+                    key={inspectingCaller.id}
+                    branch="all"
+                    telecallerId={inspectingCaller.id}
+                    telecallerName={inspectingCaller.name}
+                    telecallerEmail={inspectingCaller.email}
+                    initialViewMode={callerSubTab === 'annual' ? 'month-selector' : 'month-sheet'}
+                    initialStatusFilter={
+                      callerSubTab === 'follow-up'
+                        ? 'Follow-up'
+                        : callerSubTab === 'converted'
+                        ? 'Converted'
+                        : 'all'
+                    }
+                    crmLeads={data.crmLeads || []}
+                    callLogs={data.callLogs || []}
+                    onRefresh={refreshData}
+                    onConvertToOrder={(clientName: string, phone: string) => {
+                      setClientNameInput(clientName?.trim() || "Don't know");
+                      setPhoneInput(phone);
+                      setShowOrderModal(true);
+                    }}
+                  />
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -1574,9 +1593,9 @@ export function ManagerDashboard({
                       </div>
                     ) : (
                       displayedCallers.map((caller) => {
-                        const callerLeads = (data.crmLeads || []).filter((l) => l.telecallerId === caller.id);
-                        const converted = callerLeads.filter((l) => l.status === 'Converted').length;
-                        const followups = callerLeads.filter((l) => l.status === 'Follow-up').length;
+                        const stats = callerStatsById.get(caller.id) || { total: 0, converted: 0, followups: 0 };
+                        const converted = stats.converted;
+                        const followups = stats.followups;
 
                         return (
                           <div
@@ -1588,9 +1607,9 @@ export function ManagerDashboard({
                             className="group relative bg-white border border-slate-200/90 hover:border-amber-400 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all duration-200 cursor-pointer flex flex-col justify-between"
                           >
                             <div>
-                              <div className="flex items-start justify-between">
-                                <div className="flex items-center space-x-3">
-                                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-amber-600 via-amber-500 to-yellow-500 text-sm font-black text-white shadow-xs group-hover:scale-105 transition-transform">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center space-x-3 min-w-0 flex-1">
+                                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-amber-600 via-amber-500 to-yellow-500 text-sm font-black text-white shadow-xs group-hover:scale-105 transition-transform">
                                     {(caller.name || 'CC')
                                       .trim()
                                       .split(/\s+/)
@@ -1600,23 +1619,25 @@ export function ManagerDashboard({
                                       .join('')
                                       .toUpperCase() || 'CC'}
                                   </div>
-                                  <div className="min-w-0">
-                                    <h3 className="text-sm font-black text-slate-900 truncate group-hover:text-amber-800 transition-colors">
-                                      {caller.name}
-                                    </h3>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <h3 className="text-sm font-black text-slate-900 truncate group-hover:text-amber-800 transition-colors">
+                                        {caller.name}
+                                      </h3>
+                                      <span className="shrink-0 inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-mono font-black text-amber-900">
+                                        {stats.total} Leads
+                                      </span>
+                                    </div>
                                     {caller.email ? (
-                                      <p className="text-[11px] font-mono text-slate-500 truncate">{caller.email}</p>
+                                      <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">{caller.email}</p>
                                     ) : null}
                                   </div>
                                 </div>
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                                  Allotted Staff
-                                </span>
                               </div>
 
                             <div className="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-slate-100 text-center">
                               <div className="bg-slate-50 rounded-lg p-2">
-                                <span className="block text-xs font-black text-slate-900">{callerLeads.length}</span>
+                                <span className="block text-xs font-black text-slate-900">{stats.total}</span>
                                 <span className="block text-[9.5px] font-medium text-slate-500">Leads</span>
                               </div>
                               <div className="bg-emerald-50 rounded-lg p-2">
@@ -1643,9 +1664,27 @@ export function ManagerDashboard({
             </div>
           )}
 
-          {/* TAB: TEAM ATTENDANCE & DAILY REPORTING (Centralized for all 3 studios) */}
+          {/* TAB: TEAM ATTENDANCE & DAILY REPORTING (Printbooth-Parity System) */}
           {activeTab === 'team' && (
-            <TeamAttendanceView currentBranch="all" role={userRole} />
+            isOwnerOrManager ? (
+              <OwnerAttendanceView
+                members={companyMembers}
+                isLoadingMembers={isLoadingMembers}
+                membersError={membersError}
+                onRetryMembers={() => loadMembers()}
+                apiBasePath="/api/gentle-hair-wigs"
+                startDate="2026-12-09"
+              />
+            ) : (
+              <DailyReportingView
+                memberId={memberId || ''}
+                memberName={memberName || 'Staff Member'}
+                memberRole={userRole}
+                apiBasePath="/api/gentle-hair-wigs"
+                startDate="2026-12-09"
+                defaultRoleLabel={userRole}
+              />
+            )
           )}
 
           {/* TAB 5: HAIR INVENTORY */}

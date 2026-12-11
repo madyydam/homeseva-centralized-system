@@ -1,6 +1,7 @@
 import React from 'react';
 import { Invoice } from '../types';
-import { INVOICE_FIRMS } from '../firms';
+import { formatInvoiceShortDate, INVOICE_FIRMS } from '../firms';
+import { formatCleanInvoiceItemName } from '../invoiceLineLogic';
 
 interface SomeshwarInvoiceTemplateProps {
   invoice: Invoice;
@@ -22,6 +23,15 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
         year: 'numeric',
       });
 
+  const deliveryDateFormatted = formatInvoiceShortDate(invoice.delivery_date, invoiceDate);
+  const eventDateFormatted = formatInvoiceShortDate(invoice.event_date, deliveryDateFormatted);
+  const hasSeparateShipTo = Boolean(
+    (invoice.consignee_address &&
+      invoice.consignee_address.trim() !== (invoice.customer_address || '').trim()) ||
+      (invoice.consignee_name &&
+        invoice.consignee_name.trim() !== (invoice.customer_name || '').trim())
+  );
+
   // Calculate Subtotal (sum of non-tax lines)
   const lineItems = invoice.lines.filter((l) => l.type !== 'tax');
   const subtotal = lineItems.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
@@ -30,7 +40,7 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
   const grandTotal = Number(invoice.total_amount) || Math.round(subtotal + gstAmount + roundOff);
 
   return (
-    <div className="relative w-full bg-white text-slate-900 font-sans p-6 sm:p-10 select-text overflow-hidden min-h-[1050px] flex flex-col justify-between border border-slate-200 print:border-none print:p-8 print:m-0 print:min-h-0 print:h-auto print:shadow-none shadow-xl rounded-xl">
+    <div className="relative w-full bg-white text-slate-900 font-sans p-6 sm:p-10 select-text overflow-hidden min-h-[1050px] flex flex-col justify-between border border-slate-200 print:block print:overflow-visible print:border-none print:p-6 print:m-0 print:min-h-0 print:h-auto print:shadow-none shadow-xl rounded-xl">
       {/* Decorative Modern Top-Left Lime Geometric Banner */}
       <div className="absolute -top-4 -left-4 w-44 h-56 pointer-events-none overflow-hidden z-0 print:opacity-100">
         <svg viewBox="0 0 160 200" className="w-full h-full" preserveAspectRatio="none">
@@ -72,15 +82,23 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
         {/* Horizontal Divider Line */}
         <div className="border-t-2 border-slate-900 w-full" />
 
-        {/* Invoice Number & Date */}
-        <div className="flex justify-end items-center pr-1 -mt-2">
+        {/* Delivery/Event Dates & Invoice Number/Date */}
+        <div className="flex flex-wrap justify-between items-center gap-2 px-1 -mt-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-800">
+            <span>
+              Delivery Date: <strong className="font-mono text-slate-900">{deliveryDateFormatted}</strong>
+            </span>
+            <span>
+              Event Date: <strong className="font-mono text-slate-900">{eventDateFormatted}</strong>
+            </span>
+          </div>
           <span className="text-xs font-black text-slate-900 tracking-wide">
             Inv no- {invoice.invoice_number.replace(/^Inv no- /i, '')} /Date: {invoiceDate}
           </span>
         </div>
 
         {/* FROM & TO Box Grid */}
-        <div className="border border-slate-900 rounded-xs grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-900 text-xs">
+        <div className="border border-slate-900 rounded-xs grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 divide-y sm:divide-y-0 print:divide-y-0 sm:divide-x print:divide-x divide-slate-900 text-xs">
           {/* FROM Column */}
           <div className="p-3.5 space-y-2">
             <span className="font-black text-slate-900 block uppercase tracking-wider text-[11px]">
@@ -100,7 +118,7 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
           {/* TO Column */}
           <div className="p-3.5 space-y-2">
             <span className="font-black text-slate-900 block uppercase tracking-wider text-[11px]">
-              TO
+              {hasSeparateShipTo ? 'TO (BILL TO)' : 'TO'}
             </span>
             <div className="space-y-0.5 text-slate-900 font-semibold leading-relaxed">
               <p className="font-black text-sm uppercase">{invoice.customer_name}</p>
@@ -115,11 +133,27 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
                 </span>
               </p>
             </div>
+            {hasSeparateShipTo && (
+              <div className="pt-2 mt-2 border-t border-slate-300 space-y-0.5 text-slate-900 font-semibold leading-relaxed">
+                <span className="font-black text-slate-900 block uppercase tracking-wider text-[10px]">
+                  SHIP TO (CONSIGNEE)
+                </span>
+                <p className="font-black text-xs uppercase">{invoice.consignee_name || invoice.customer_name}</p>
+                <p className="text-slate-800 whitespace-pre-line">
+                  {invoice.consignee_address || invoice.customer_address}
+                </p>
+                {invoice.consignee_gstin && (
+                  <p className="font-bold text-[11px]">
+                    GSTIN/UIN : <span className="font-mono">{invoice.consignee_gstin}</span>
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Line Items Table */}
-        <div className="border border-slate-900 rounded-xs overflow-hidden mt-3">
+        <div className="border border-slate-900 rounded-xs overflow-hidden print:overflow-visible mt-3">
           <table className="w-full text-xs border-collapse">
             <thead>
               <tr className="bg-[#dce6f2] text-slate-900 font-bold border-b border-slate-900 text-center">
@@ -137,10 +171,7 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
                     {idx + 1}
                   </td>
                   <td className="py-2.5 px-4 border-r border-slate-900 font-medium text-slate-900">
-                    {(line.description || line.particulars || 'Item')
-                      .replace(/\s*\(\d+.*?\)$/, '')
-                      .replace(/\s+\d+\s*nos\b.*/i, '')
-                      .trim()}
+                    {formatCleanInvoiceItemName(line.description || line.particulars || 'Item')}
                   </td>
                   <td className="py-2.5 px-3 text-center border-r border-slate-900 font-medium">
                     {line.quantity}
@@ -211,7 +242,7 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
         </div>
 
         {/* Bank Details & Signature Section */}
-        <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-6 items-end">
+        <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-6 items-end">
           {/* Bank Details Left */}
           <div className="space-y-1 text-xs">
             <h4 className="font-black text-slate-900 text-sm tracking-tight mb-2">
@@ -233,7 +264,7 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
           </div>
 
           {/* Signature Right */}
-          <div className="text-center sm:text-right space-y-2 pr-2">
+          <div className="text-center sm:text-right print:text-right space-y-2 pr-2">
             <p className="text-xs font-black text-slate-900">{firm.signatureLabel}</p>
 
             {/* Signature Stamp Badge */}

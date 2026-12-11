@@ -40,25 +40,28 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
           'Customer Name': 'Royal Feast Caterers & Banquets',
           'Phone Number': '9822011223',
           'Alternative Phone': '9822099887',
-          'Delivery / Billing Address': 'Shop 4, Grand Pride Complex, Kothrud, Pune 411038',
+          'Billing Address': 'Shop 4, Grand Pride Complex, Kothrud, Pune 411038',
+          'Shipping Address': 'Lawn 2, Royal Feast Venue, Baner, Pune 411045',
           'GSTIN Number': '27ABCDE1234F1Z5',
           'Customer Tag': 'caterer',
           'Notes': 'High-volume banquet caterer. 15-day credit terms approved.',
         },
         {
           'Customer Name': 'Shivaji Lawns & Marriage Hall',
-          'Phone Number': '9850022334',
+          'Phone Number': '',
           'Alternative Phone': '',
-          'Delivery / Billing Address': 'Near Highway Junction, Karve Nagar, Pune 411052',
+          'Billing Address': 'Near Highway Junction, Karve Nagar, Pune 411052',
+          'Shipping Address': '',
           'GSTIN Number': '27AAFFC9876P1Z1',
           'Customer Tag': 'caterer',
-          'Notes': 'Wedding hall regular hiring bone china and chafing dishes.',
+          'Notes': 'Phone optional; leaves shipping blank when same as billing.',
         },
         {
           'Customer Name': 'Amit Patil',
           'Phone Number': '9422033445',
           'Alternative Phone': '',
-          'Delivery / Billing Address': 'Flat 302, Green Acres, Aundh, Pune 411007',
+          'Billing Address': 'Flat 302, Green Acres, Aundh, Pune 411007',
+          'Shipping Address': 'Flat 302, Green Acres, Aundh, Pune 411007',
           'GSTIN Number': '',
           'Customer Tag': 'regular',
           'Notes': 'Private family event host.',
@@ -68,9 +71,10 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
       const worksheet = XLSX.utils.json_to_sheet(sampleData);
       worksheet['!cols'] = [
         { wch: 32 }, // Customer Name
-        { wch: 18 }, // Phone Number
+        { wch: 18 }, // Phone Number (Optional)
         { wch: 18 }, // Alternative Phone
-        { wch: 45 }, // Delivery / Billing Address
+        { wch: 42 }, // Billing Address
+        { wch: 42 }, // Shipping Address
         { wch: 20 }, // GSTIN Number
         { wch: 16 }, // Customer Tag
         { wch: 40 }, // Notes
@@ -143,18 +147,14 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
         const rawName = String(findVal(['Customer Name', 'Name', 'Client Name', 'Caterer Name', 'Customer']) || '').trim();
         const rawPhone = String(findVal(['Phone Number', 'Phone', 'Mobile', 'Contact', 'Contact Number']) || '').trim();
         const rawAltPhone = String(findVal(['Alternative Phone', 'Alt Phone', 'Alternate Phone', 'Secondary Phone']) || '').trim();
-        const rawAddress = String(findVal(['Delivery / Billing Address', 'Address', 'Billing Address', 'Location']) || '').trim();
+        const rawAddress = String(findVal(['Billing Address', 'Delivery / Billing Address', 'Address', 'Location']) || '').trim();
+        const rawShippingAddress = String(findVal(['Shipping Address', 'Delivery Address', 'Consignee Address', 'Ship To Address']) || '').trim();
         const rawGstin = String(findVal(['GSTIN Number', 'GSTIN', 'GST', 'UIN']) || '').trim().toUpperCase();
         const rawTag = String(findVal(['Customer Tag', 'Tag', 'Type', 'Category']) || 'regular').trim().toLowerCase();
         const rawNotes = String(findVal(['Notes', 'Remarks', 'Comments']) || '').trim();
 
         if (!rawName) {
           validationErrors.push(`Row ${rowNum}: Customer Name is missing.`);
-          return;
-        }
-
-        if (!rawPhone) {
-          validationErrors.push(`Row ${rowNum} (${rawName}): Phone Number is missing.`);
           return;
         }
 
@@ -170,6 +170,8 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
           phone: rawPhone,
           alt_phone: rawAltPhone,
           address: rawAddress,
+          shipping_address:
+            rawShippingAddress && rawShippingAddress !== rawAddress ? rawShippingAddress : undefined,
           gstin: rawGstin,
           tag,
           notes: rawNotes,
@@ -301,21 +303,23 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
                       <th className="p-2">Phone</th>
                       <th className="p-2">Tag</th>
                       <th className="p-2">GSTIN</th>
-                      <th className="p-2">Address</th>
+                      <th className="p-2">Billing Address</th>
+                      <th className="p-2">Shipping Address</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
                     {parsedCustomers.slice(0, 50).map((c, i) => (
                       <tr key={i} className="hover:bg-muted/10">
                         <td className="p-2 font-bold text-foreground">{c.name}</td>
-                        <td className="p-2 font-mono">{c.phone}</td>
+                        <td className="p-2 font-mono">{c.phone || '—'}</td>
                         <td className="p-2 uppercase font-bold text-[10px]">
                           <span className={c.tag === 'caterer' ? 'text-amber-600' : 'text-blue-600'}>
                             {c.tag}
                           </span>
                         </td>
                         <td className="p-2 font-mono text-[11px]">{c.gstin || '—'}</td>
-                        <td className="p-2 text-muted-foreground truncate max-w-xs">{c.address || '—'}</td>
+                        <td className="p-2 text-muted-foreground truncate max-w-[180px]">{c.address || '—'}</td>
+                        <td className="p-2 text-muted-foreground truncate max-w-[180px]">{c.shipping_address || 'Same as Billing'}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -1,19 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma, resolveBusinessId } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import {
+  deleteLeadActivities,
+  detectPatchActivityActions,
+  hasMeaningfulLeadCall,
+  isCallerActivityActor,
+  recordBatchCreatedLeadActivities,
+  recordCrmLeadActivity,
+} from '@/lib/crmActivityTracker';
 
 export const dynamic = 'force-dynamic';
 
-async function isAuthorized(): Promise<boolean> {
+async function getAuthContext() {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+  if (saSession?.isSuperAdmin) {
+    return { authorized: true, saSession, staffSession: null };
+  }
 
   const staffSession = await getCurrentStaffSession();
   if (staffSession && (staffSession.businessSlug === 'gentle-hair-wigs' || staffSession.businessSlug === '3')) {
-    return true;
+    return { authorized: true, saSession: null, staffSession };
   }
 
-  return false;
+  return { authorized: false, saSession: null, staffSession: null };
+}
+
+async function isAuthorized(): Promise<boolean> {
+  const ctx = await getAuthContext();
+  return ctx.authorized;
 }
 
 // Helper to format Prisma lead to frontend CrmLeadItem
@@ -127,17 +142,20 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
 
     const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
     const body = await req.json();
 
     // Check if body is an array (batch import)
     if (Array.isArray(body)) {
-      const createdLeads = [];
       const incomingDigits = body
         .map((b: any) => (b.phone || '').replace(/\D/g, '').slice(-10))
         .filter((d: string) => d.length >= 5);
@@ -156,6 +174,7 @@ export async function POST(req: NextRequest) {
         existingInDb.map((l) => (l.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean)
       );
 
+      const toCreate: any[] = [];
       for (const item of body) {
         const itemDigits = (item.phone || '').replace(/\D/g, '').slice(-10);
         if (itemDigits && seenPhones.has(itemDigits)) {
@@ -166,36 +185,66 @@ export async function POST(req: NextRequest) {
           seenPhones.add(itemDigits);
         }
 
-        const lead = await prisma.gentleHairWigsLead.create({
-          data: {
-            businessId: canonicalBizId,
-            srNo: item.srNo ?? null,
-            studioSlug: item.studioSlug || 'viman-nagar',
-            studioName: item.studioName || 'Studio of Viman Nagar',
-            clientName: item.clientName?.trim() || "Don't know",
-            phone: item.phone || '',
-            status: item.status || 'Interested',
-            customStatusText: item.customStatusText ?? null,
-            callCount: typeof item.callCount === 'number' ? item.callCount : 0,
-            notesList: Array.isArray(item.notesList) ? item.notesList : [],
-            city: item.city ?? null,
-            source: item.source ?? null,
-            stage: item.stage ?? null,
-            hairLossConcern: item.hairLossConcern ?? null,
-            interestCategory: item.interestCategory ?? null,
-            estimatedBudget: item.estimatedBudget != null ? Number(item.estimatedBudget) : null,
-            assignedSpecialist: item.assignedSpecialist ?? null,
-            telecallerId: item.telecallerId ?? null,
-            telecallerName: item.telecallerName ?? null,
-            telecallerEmail: item.telecallerEmail ?? null,
-            lastContactDate: item.lastContactDate ?? null,
-            nextFollowUpDate: item.nextFollowUpDate ?? null,
-            notes: item.notes ?? null,
-            priority: item.priority ?? 'Normal',
-            createdAt: item.createdAt ? new Date(item.createdAt) : new Date(),
-          },
+        toCreate.push({
+          businessId: canonicalBizId,
+          srNo: item.srNo ?? null,
+          studioSlug: item.studioSlug || 'viman-nagar',
+          studioName: item.studioName || 'Studio of Viman Nagar',
+          clientName: item.clientName?.trim() || "Don't know",
+          phone: item.phone || '',
+          status: item.status || 'Interested',
+          customStatusText: item.customStatusText ?? null,
+          callCount: typeof item.callCount === 'number' ? item.callCount : 0,
+          notesList: Array.isArray(item.notesList) ? item.notesList : [],
+          city: item.city ?? null,
+          source: item.source ?? null,
+          stage: item.stage ?? null,
+          hairLossConcern: item.hairLossConcern ?? null,
+          interestCategory: item.interestCategory ?? null,
+          estimatedBudget: item.estimatedBudget != null ? Number(item.estimatedBudget) : null,
+          assignedSpecialist: item.assignedSpecialist ?? null,
+          telecallerId: item.telecallerId ?? null,
+          telecallerName: item.telecallerName ?? null,
+          telecallerEmail: item.telecallerEmail ?? null,
+          lastContactDate: item.lastContactDate ?? null,
+          nextFollowUpDate: item.nextFollowUpDate ?? null,
+          notes: item.notes ?? null,
+          priority: item.priority ?? 'Normal',
+          createdAt: item.createdAt ? new Date(item.createdAt) : new Date(),
         });
-        createdLeads.push(formatLead(lead));
+      }
+
+      const createdLeads: any[] = [];
+      if (toCreate.length > 0) {
+        await prisma.$transaction(
+          async (tx) => {
+            for (let i = 0; i < toCreate.length; i += 25) {
+              const chunk = toCreate.slice(i, i + 25);
+              const inserted = await Promise.all(
+                chunk.map((data) => tx.gentleHairWigsLead.create({ data }))
+              );
+              for (const row of inserted) {
+                createdLeads.push(formatLead(row));
+              }
+            }
+          },
+          { maxWait: 5000, timeout: 20000 }
+        );
+      }
+
+      if (createdLeads.length > 0) {
+        try {
+          await recordBatchCreatedLeadActivities({
+            businessSlug: 'gentle-hair-wigs',
+            leads: createdLeads.map((c) => ({
+              id: c.id,
+              telecallerId: c.telecallerId || (isCallerActor ? auth.staffSession?.memberId : null),
+              status: c.status,
+            })),
+          });
+        } catch (actErr) {
+          console.warn('Batch Gentle activity tracking warning:', actErr);
+        }
       }
 
       return NextResponse.json({
@@ -248,9 +297,9 @@ export async function POST(req: NextRequest) {
         interestCategory: body.interestCategory ?? null,
         estimatedBudget: body.estimatedBudget != null ? Number(body.estimatedBudget) : null,
         assignedSpecialist: body.assignedSpecialist ?? null,
-        telecallerId: body.telecallerId ?? null,
-        telecallerName: body.telecallerName ?? null,
-        telecallerEmail: body.telecallerEmail ?? null,
+        telecallerId: body.telecallerId ?? (isCallerActor ? auth.staffSession?.memberId : null) ?? null,
+        telecallerName: body.telecallerName ?? (isCallerActor ? auth.staffSession?.memberName : null) ?? null,
+        telecallerEmail: body.telecallerEmail ?? (isCallerActor ? auth.staffSession?.email : null) ?? null,
         lastContactDate: body.lastContactDate ?? null,
         nextFollowUpDate: body.nextFollowUpDate ?? null,
         notes: body.notes ?? null,
@@ -258,6 +307,20 @@ export async function POST(req: NextRequest) {
         createdAt: body.createdAt ? new Date(body.createdAt) : new Date(),
       },
     });
+
+    try {
+      await recordCrmLeadActivity({
+        businessSlug: 'gentle-hair-wigs',
+        memberId: lead.telecallerId,
+        leadId: lead.id,
+        isNewLead: true,
+        hasCallTouch: isCallerActor && hasMeaningfulLeadCall(lead),
+        actions: ['created'],
+        statusAtTime: lead.status,
+      });
+    } catch (actErr) {
+      console.warn('Gentle lead activity tracking warning:', actErr);
+    }
 
     return NextResponse.json({
       success: true,
@@ -274,10 +337,14 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
 
     const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
     const body = await req.json();
@@ -340,6 +407,26 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
+    if (isCallerActor) {
+      const { actions, hasCallTouch } = detectPatchActivityActions(updates, existing);
+      if (hasCallTouch || !existing) {
+        const targetMemberId = lead.telecallerId || auth.staffSession?.memberId;
+        try {
+          await recordCrmLeadActivity({
+            businessSlug: 'gentle-hair-wigs',
+            memberId: targetMemberId,
+            leadId: lead.id,
+            isNewLead: !existing,
+            hasCallTouch: true,
+            actions: existing ? actions : ['created', ...actions],
+            statusAtTime: lead.status,
+          });
+        } catch (actErr) {
+          console.warn('Gentle patch activity tracking warning:', actErr);
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
       lead: formatLead(lead),
@@ -377,6 +464,8 @@ export async function DELETE(req: NextRequest) {
         businessId: { in: [canonicalBizId, '3', 'gentle-hair-wigs'] },
       },
     });
+
+    await deleteLeadActivities('gentle-hair-wigs', id).catch(() => {});
 
     return NextResponse.json({
       success: true,

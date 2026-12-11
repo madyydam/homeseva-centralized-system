@@ -76,8 +76,8 @@ export function CrmView({
 
   // NAVIGATION / VIEW MODE: 'month-selector' vs 'month-sheet'
   const [viewMode, setViewMode] = useState<'month-selector' | 'month-sheet'>(initialViewMode);
-  const [selectedYear, setSelectedYear] = useState<string>('2026');
-  const [selectedMonth, setSelectedMonth] = useState<string>('10'); // Default to October
+  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()));
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => String(new Date().getMonth() + 1).padStart(2, '0'));
 
   // Table Filters (within month sheet - Status, Date & Sort)
   const [searchTerm, setSearchTerm] = useState('');
@@ -120,7 +120,10 @@ export function CrmView({
   const [newCallCount, setNewCallCount] = useState<number>(1);
   const [newFollowUpDate, setNewFollowUpDate] = useState<string>('');
   const [newNotesList, setNewNotesList] = useState<[string, string, string, string, string]>(['', '', '', '', '']);
-  const [newLeadDate, setNewLeadDate] = useState<string>('2026-10-30');
+  const [newLeadDate, setNewLeadDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
   const [newStudioSlug, setNewStudioSlug] = useState<string>('viman-nagar');
 
   // Auto-dismiss notification
@@ -1035,7 +1038,8 @@ export function CrmView({
                 <button
                   type="button"
                   onClick={() => {
-                    setNewLeadDate(`${selectedYear}-${selectedMonth}-15`);
+                    const d = new Date();
+                    setNewLeadDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
                     setShowAddLeadModal(true);
                   }}
                   className="inline-flex items-center space-x-1 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 px-3 py-1 text-xs font-black text-white shadow-2xs transition cursor-pointer"

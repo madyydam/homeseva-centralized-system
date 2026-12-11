@@ -45,12 +45,16 @@ export const ReportsView: React.FC = () => {
     return Math.max(...vals, 1);
   }, [categoryChartData]);
 
-  // 2. Stock Valuation Memoized
-  const { totalStockValue, totalCollected, totalOutstanding } = useMemo(() => {
-    let stockVal = 0;
+  // 2. Stock & Revenue Summary Memoized
+  const { totalFleetPieces, totalWrittenOffPieces, totalCollected, totalOutstanding } = useMemo(() => {
+    let fleet = 0;
+    let written = 0;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      if (item) stockVal += item.total_quantity * item.replacement_cost;
+      if (item) {
+        fleet += item.total_quantity;
+        written += item.written_off;
+      }
     }
     let outstanding = 0;
     for (let i = 0; i < invoices.length; i++) {
@@ -65,25 +69,23 @@ export const ReportsView: React.FC = () => {
       if (p) collected += p.amount;
     }
     return {
-      totalStockValue: stockVal,
+      totalFleetPieces: fleet,
+      totalWrittenOffPieces: written,
       totalCollected: collected,
       totalOutstanding: outstanding,
     };
   }, [items, invoices, payments]);
 
   // 3. Loss & Breakage analysis Memoized
-  const { breakageData, totalLossValue } = useMemo(() => {
-    const list = items
+  const breakageData = useMemo(() => {
+    return items
       .filter((i) => i.written_off > 0)
       .map((i) => ({
         name: (i.name.split('(')[0] || i.name).trim(),
+        category: i.category,
         brokenCount: i.written_off,
-        lossValue: i.written_off * i.replacement_cost,
       }))
-      .sort((a, b) => b.lossValue - a.lossValue);
-
-    const totalLoss = list.reduce((sum, b) => sum + b.lossValue, 0);
-    return { breakageData: list, totalLossValue: totalLoss };
+      .sort((a, b) => b.brokenCount - a.brokenCount);
   }, [items]);
 
   // 4. Stock Distribution Memoized
@@ -113,11 +115,11 @@ export const ReportsView: React.FC = () => {
   }, [items]);
 
   const handleExportCSV = () => {
-    const headers = 'Item,Category,Total Owned,In Godown,Out on Rent,Cleaning,Written Off,Replacement Cost\n';
+    const headers = 'Item,Category,Total Owned,In Godown,Out on Rent,Cleaning,Written Off\n';
     const rows = items
       .map(
         (i) =>
-          `"${i.name}","${i.category}",${i.total_quantity},${i.in_godown},${i.out_on_rent},${i.in_cleaning},${i.written_off},${i.replacement_cost}`
+          `"${i.name}","${i.category}",${i.total_quantity},${i.in_godown},${i.out_on_rent},${i.in_cleaning},${i.written_off}`
       )
       .join('\n');
     const blob = new Blob([headers + rows], { type: 'text/csv' });
@@ -163,15 +165,15 @@ export const ReportsView: React.FC = () => {
         </div>
       </div>
 
-      {/* 4 Financial & Valuation Cards */}
+      {/* 4 Financial & Fleet Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Stock Valuation</span>
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Fleet Owned</span>
           <div className="text-xl sm:text-2xl font-black font-mono text-slate-900 mt-1">
-            ₹{totalStockValue.toLocaleString('en-IN')}
+            {totalFleetPieces.toLocaleString('en-IN')} pcs
           </div>
           <p className="text-[11px] text-slate-500 mt-1">
-            Current replacement cost of owned inventory.
+            Across {items.length} active stock SKU lines.
           </p>
         </div>
 
@@ -196,12 +198,12 @@ export const ReportsView: React.FC = () => {
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <span className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Cumulative Loss & Breakage</span>
+          <span className="text-[10px] font-bold text-rose-600 uppercase tracking-wider">Written Off / Breakage</span>
           <div className="text-xl sm:text-2xl font-black font-mono text-rose-600 mt-1">
-            ₹{totalLossValue.toLocaleString('en-IN')}
+            {totalWrittenOffPieces.toLocaleString('en-IN')} pcs
           </div>
           <p className="text-[11px] text-slate-500 mt-1">
-            Loss ledger value from written-off pieces.
+            Cumulative damaged and missing pieces.
           </p>
         </div>
       </div>
@@ -295,15 +297,14 @@ export const ReportsView: React.FC = () => {
             <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
               <tr>
                 <th className="p-3">Item Name</th>
-                <th className="p-3 text-center">Broken / Missing Pieces</th>
-                <th className="p-3 text-right">Replacement Cost / Pc</th>
-                <th className="p-3 text-right">Total Financial Loss</th>
+                <th className="p-3">Category</th>
+                <th className="p-3 text-right">Broken / Missing Pieces</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
               {breakageData.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="p-6 text-center text-slate-400">
+                  <td colSpan={3} className="p-6 text-center text-slate-400">
                     No broken or missing pieces recorded this season.
                   </td>
                 </tr>
@@ -311,14 +312,9 @@ export const ReportsView: React.FC = () => {
                 breakageData.map((b, idx) => (
                   <tr key={idx} className="hover:bg-slate-50/70 transition">
                     <td className="p-3 font-semibold text-slate-900">{b.name}</td>
-                    <td className="p-3 text-center font-mono font-bold text-rose-600">
-                      {b.brokenCount} pcs
-                    </td>
-                    <td className="p-3 text-right font-mono text-slate-500">
-                      ₹{Math.round(b.lossValue / b.brokenCount)}
-                    </td>
+                    <td className="p-3 uppercase text-[10px] font-bold text-slate-500">{b.category}</td>
                     <td className="p-3 text-right font-mono font-bold text-rose-600">
-                      ₹{b.lossValue.toLocaleString('en-IN')}
+                      {b.brokenCount} pcs
                     </td>
                   </tr>
                 ))

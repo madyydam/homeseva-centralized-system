@@ -40,9 +40,6 @@ export const Header: React.FC<HeaderProps> = ({ setActiveTab }) => {
                 HORECA Division
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 font-medium leading-tight mt-0.5">
-              Banquet Tableware & Buffet Hire Operations
-            </p>
           </div>
         </div>
 

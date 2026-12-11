@@ -152,13 +152,27 @@ export const CANONICAL_BUSINESS_DIRECTORY: Record<string, CanonicalBusinessInfo>
   },
 };
 
+const BUSINESS_CACHE_TTL_MS = 5 * 60 * 1000;
+const businessResolutionCache = new Map<
+  string,
+  { value: Awaited<ReturnType<typeof prisma.business.findFirst>>; expiresAt: number }
+>();
+
 /**
  * Resolves any business identifier (slug, alias, legacy number, or UUID)
- * to its authoritative PostgreSQL Business record.
+ * to its authoritative PostgreSQL Business record (with short-lived in-memory cache).
  */
 export async function resolveBusiness(slugOrId: string | null | undefined) {
   if (!slugOrId) return null;
   const clean = slugOrId.trim();
+  if (!clean) return null;
+
+  const now = Date.now();
+  const cached = businessResolutionCache.get(clean);
+  if (cached && cached.expiresAt > now && cached.value) {
+    return cached.value;
+  }
+
   const meta = CANONICAL_BUSINESS_DIRECTORY[clean];
   const targetSlug = meta ? meta.canonicalSlug : clean;
   const targetDefaultId = meta ? meta.defaultId : clean;
@@ -173,6 +187,13 @@ export async function resolveBusiness(slugOrId: string | null | undefined) {
       ],
     },
   });
+
+  if (biz) {
+    businessResolutionCache.set(clean, {
+      value: biz,
+      expiresAt: now + BUSINESS_CACHE_TTL_MS,
+    });
+  }
 
   return biz;
 }

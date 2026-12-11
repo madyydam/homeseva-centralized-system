@@ -1,6 +1,6 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useInventory } from '../InventoryContext';
-import { ItemCategory } from '../types';
+import { Booking, ItemCategory } from '../types';
 import {
   Calendar,
   Search,
@@ -19,14 +19,10 @@ interface AvailabilityViewProps {
 }
 
 export const AvailabilityView: React.FC<AvailabilityViewProps> = ({ onBookItem }) => {
-  const { items, bookings, getAvailableStock, profile } = useInventory();
+  const { items, bookings, profile } = useInventory();
 
-  const today = new Date().toISOString().split('T')[0];
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-  const threeDaysLater = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
-
-  const [startDate, setStartDate] = useState(tomorrow);
-  const [endDate, setEndDate] = useState(threeDaysLater);
+  const [startDate, setStartDate] = useState(() => new Date(Date.now() + 86400000).toISOString().split('T')[0]);
+  const [endDate, setEndDate] = useState(() => new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0]);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ItemCategory | 'all'>('all');
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -41,23 +37,39 @@ export const AvailabilityView: React.FC<AvailabilityViewProps> = ({ onBookItem }
     });
   }, [items, search, selectedCategory]);
 
-  // Find colliding bookings for an item during the date range memoized
-  const getCollidingBookings = useCallback((itemId: string) => {
+  // Precompute reserved quantities & colliding bookings in O(B) instead of O(I * B) per render
+  const { reservedByItemId, collidingByItemId, datesValid } = useMemo(() => {
+    const reserved = new Map<string, number>();
+    const collisions = new Map<string, Booking[]>();
     const reqStart = new Date(startDate || '').getTime();
     const reqEnd = new Date(endDate || '').getTime();
-    if (isNaN(reqStart) || isNaN(reqEnd)) return [];
-    const bufferMs = (profile.return_buffer_days || 1) * 86400000;
+    if (isNaN(reqStart) || isNaN(reqEnd)) {
+      return { reservedByItemId: reserved, collidingByItemId: collisions, datesValid: false };
+    }
 
-    return bookings.filter((b) => {
-      if (!['Confirmed', 'Dispatched', 'Overdue'].includes(b.status)) return false;
+    const bufferMs = (profile.return_buffer_days || 1) * 86400000;
+    for (let i = 0; i < bookings.length; i++) {
+      const b = bookings[i];
+      if (!b || !['Confirmed', 'Dispatched', 'Overdue'].includes(b.status)) continue;
       const bStart = new Date(b.delivery_date || '').getTime();
       const bEnd = new Date(b.expected_return_date || '').getTime() + bufferMs;
 
       if (bStart <= reqEnd && bEnd >= reqStart) {
-        return b.items.some((i) => i.item_id === itemId);
+        for (let j = 0; j < b.items.length; j++) {
+          const bi = b.items[j];
+          if (!bi) continue;
+          reserved.set(bi.item_id, (reserved.get(bi.item_id) || 0) + bi.quantity);
+          const list = collisions.get(bi.item_id);
+          if (list) {
+            list.push(b);
+          } else {
+            collisions.set(bi.item_id, [b]);
+          }
+        }
       }
-      return false;
-    });
+    }
+
+    return { reservedByItemId: reserved, collidingByItemId: collisions, datesValid: true };
   }, [startDate, endDate, bookings, profile.return_buffer_days]);
 
   const categories: { key: ItemCategory | 'all'; label: string }[] = [
@@ -141,11 +153,14 @@ export const AvailabilityView: React.FC<AvailabilityViewProps> = ({ onBookItem }
       {/* Item Availability Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredItems.map((item) => {
-          const available = getAvailableStock(item.id, startDate || '', endDate || '');
+          const itemCollisions = collidingByItemId.get(item.id) || [];
+          const available = datesValid
+            ? Math.max(0, item.total_quantity - (reservedByItemId.get(item.id) || 0))
+            : item.total_quantity;
           const reserved = item.total_quantity - available;
           const percentageFree = item.total_quantity > 0 ? Math.round((available / item.total_quantity) * 100) : 0;
           const isExpanded = expandedItemId === item.id;
-          const collisions = isExpanded ? getCollidingBookings(item.id) : [];
+          const collisions = isExpanded ? itemCollisions : [];
 
           return (
             <div
@@ -167,7 +182,7 @@ export const AvailabilityView: React.FC<AvailabilityViewProps> = ({ onBookItem }
                     {item.name}
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Pack: {item.pack_size} pcs/stack • Rate: ₹{item.rent_per_day}/{item.rent_basis === 'per_day' ? 'day' : 'event'}
+                    Pack: {item.pack_size} pcs/stack
                   </p>
                 </div>
 

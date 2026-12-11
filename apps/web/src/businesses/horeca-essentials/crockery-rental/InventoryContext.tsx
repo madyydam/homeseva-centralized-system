@@ -1,7 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, ReactNode } from 'react';
+import { getHomesevaShortFy, getHomesevaYearLabel } from './firms';
 import {
   Item,
   Customer,
+  CustomerItemRate,
   Booking,
   BookingItem,
   StockMovement,
@@ -23,6 +25,14 @@ import {
   initialPayments,
   initialPackages,
 } from './mockData';
+import {
+  createItemWithOpeningStock,
+  applyStockMovement,
+  processStockExcelImport,
+  ParsedStockExcelRow,
+} from './stockLogic';
+import { TRANSPORT_SAC_CODE } from './invoiceLineLogic';
+import { buildReturnDamageInvoiceLines } from './damageLineLogic';
 
 interface InventoryContextType {
   role: UserRole;
@@ -31,11 +41,13 @@ interface InventoryContextType {
   updateProfile: (updates: Partial<BusinessProfile>) => void;
   items: Item[];
   customers: Customer[];
+  customerRates: CustomerItemRate[];
   bookings: Booking[];
   ledger: StockMovement[];
   invoices: Invoice[];
   payments: Payment[];
   packages: PackageCombo[];
+  syncError: string | null;
   getAvailableStock: (itemId: string, startDate: string, endDate: string, excludeBookingId?: string) => number;
   createBooking: (booking: Omit<Booking, 'id' | 'booking_number' | 'created_at' | 'status'> & { status?: Booking['status'] }) => Booking;
   updateBooking: (id: string, updates: Partial<Booking>) => void;
@@ -68,13 +80,29 @@ interface InventoryContextType {
   updateInvoice: (id: string, updates: Partial<Invoice>) => void;
   deleteInvoice: (id: string) => void;
   recordPayment: (payment: Omit<Payment, 'id'>) => void;
-  addItem: (item: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>) => void;
+  addItem: (item: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'> & { opening_quantity?: number }) => void;
   bulkAddItems: (newItemsData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]) => void;
+  importStockFromExcel: (parsedRows: ParsedStockExcelRow[]) => {
+    createdCount: number;
+    updatedCount: number;
+    movementsCount: number;
+    errors: string[];
+  };
   updateItem: (item: Item) => void;
-  addStockAdjustment: (itemId: string, type: StockMovementType, quantity: number, reason: string) => void;
+  deleteItem: (itemId: string) => Promise<{ ok: boolean; error?: string }>;
+  addStockAdjustment: (itemId: string, type: StockMovementType, quantity: number, reason: string) => { ok: boolean; error?: string };
   markWashed: (itemId: string, quantity: number) => void;
+  markAllWashed: (entries?: { itemId: string; quantity: number }[]) => void;
   addCustomer: (customer: Omit<Customer, 'id' | 'created_at'>) => Customer;
+  updateCustomer: (customer: Customer) => Promise<{ ok: boolean; error?: string }>;
+  deleteCustomer: (customerId: string) => Promise<{ ok: boolean; error?: string }>;
   bulkAddCustomers: (newCustomersData: Omit<Customer, 'id' | 'created_at'>[]) => void;
+  getCustomerItemRate: (customerId: string | undefined, itemId: string) => number | undefined;
+  saveCustomerRates: (
+    customerId: string,
+    rates: { itemId: string; rate: number }[],
+    mode?: 'replace' | 'merge'
+  ) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
 }
 
@@ -86,6 +114,7 @@ const STORAGE_KEYS = {
   PROFILE: 'crockery_profile_v3',
   ITEMS: 'crockery_items_v3',
   CUSTOMERS: 'crockery_customers_v3',
+  CUSTOMER_RATES: 'crockery_customer_rates_v3',
   BOOKINGS: 'crockery_bookings_v3',
   LEDGER: 'crockery_ledger_v3',
   INVOICES: 'crockery_invoices_v3',
@@ -94,15 +123,29 @@ const STORAGE_KEYS = {
 };
 
 // Asynchronous helper to sync changes with PostgreSQL backend
-const syncToPostgres = (action: string, payload: any) => {
-  if (typeof window === 'undefined') return;
-  fetch('/api/crockery-rental/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, payload }),
-  }).catch((err) => {
+const syncToPostgres = async (
+  action: string,
+  payload: any
+): Promise<{ ok: boolean; error?: string; data?: any }> => {
+  if (typeof window === 'undefined') return { ok: true };
+  try {
+    const res = await fetch('/api/crockery-rental/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, payload }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      const errorMsg = json?.error || `PostgreSQL sync failed (HTTP ${res.status})`;
+      console.error(`[PostgreSQL Sync Error] Action ${action}:`, errorMsg);
+      return { ok: false, error: errorMsg };
+    }
+    return { ok: true, data: json };
+  } catch (err: any) {
+    const errorMsg = err?.message || 'Network error during PostgreSQL sync';
     console.error(`[PostgreSQL Sync Error] Action ${action}:`, err);
-  });
+    return { ok: false, error: errorMsg };
+  }
 };
 
 export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: UserRole }> = ({ children, initialRole }) => {
@@ -118,89 +161,32 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }
   }, [initialRole]);
 
-  const [profile, setProfileState] = useState<BusinessProfile>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.PROFILE);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialBusinessProfile;
-  });
-
-  const [items, setItemsState] = useState<Item[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.ITEMS);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialItems;
-  });
-
-  const [customers, setCustomersState] = useState<Customer[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.CUSTOMERS);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialCustomers;
-  });
-
-  const [bookings, setBookingsState] = useState<Booking[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.BOOKINGS);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialBookings;
-  });
-
-  const [ledger, setLedgerState] = useState<StockMovement[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.LEDGER);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialLedger;
-  });
-
-  const [invoices, setInvoicesState] = useState<Invoice[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.INVOICES);
-        if (saved) {
-          const parsed: Invoice[] = JSON.parse(saved);
-          if (!localStorage.getItem('crockery_cleaned_test_bill_377_v1')) {
-            return parsed.filter(
-              (inv) =>
-                !(
-                  inv.invoice_number === '26-27/CCG/377' &&
-                  (inv.customer_name || '').trim().toLowerCase() === 'edwqas'
-                )
-            );
-          }
-          return parsed;
-        }
-      } catch (_) {}
-    }
-    return initialInvoices;
-  });
-
-  const [payments, setPaymentsState] = useState<Payment[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.PAYMENTS);
-        if (saved) return JSON.parse(saved);
-      } catch (_) {}
-    }
-    return initialPayments;
-  });
-
+  // Server-first initial state: start clean so stale localStorage is never treated as truth on mount
+  const [profile, setProfileState] = useState<BusinessProfile>(initialBusinessProfile);
+  const [items, setItemsState] = useState<Item[]>(initialItems);
+  const [customers, setCustomersState] = useState<Customer[]>(initialCustomers);
+  const [customerRates, setCustomerRatesState] = useState<CustomerItemRate[]>([]);
+  const [bookings, setBookingsState] = useState<Booking[]>(initialBookings);
+  const [ledger, setLedgerState] = useState<StockMovement[]>(initialLedger);
+  const [invoices, setInvoicesState] = useState<Invoice[]>(initialInvoices);
+  const [payments, setPaymentsState] = useState<Payment[]>(initialPayments);
   const [packages, setPackagesState] = useState<PackageCombo[]>(initialPackages);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  // Refs prevent stale-closure overwrites when multiple mutations occur in the same tick
+  const profileRef = useRef<BusinessProfile>(profile);
+  const itemsRef = useRef<Item[]>(items);
+  const customersRef = useRef<Customer[]>(customers);
+  const bookingsRef = useRef<Booking[]>(bookings);
+  const ledgerRef = useRef<StockMovement[]>(ledger);
+  const invoicesRef = useRef<Invoice[]>(invoices);
+  const paymentsRef = useRef<Payment[]>(payments);
+
+  const reportSyncFailure = useCallback((fallbackMsg: string, res: { ok: boolean; error?: string }) => {
+    if (!res.ok) {
+      setSyncError(res.error || fallbackMsg);
+    }
+  }, []);
 
   // Authoritative PostgreSQL initial synchronization
   useEffect(() => {
@@ -228,84 +214,76 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           'crockery_packages_v2',
         ];
         legacyKeys.forEach((k) => localStorage.removeItem(k));
-
-        // One-time removal of test bill #26-27/CCG/377 (edwqas)
-        const testCleanupFlag = 'crockery_cleaned_test_bill_377_v1';
-        if (!localStorage.getItem(testCleanupFlag)) {
-          const savedInv = localStorage.getItem(STORAGE_KEYS.INVOICES);
-          if (savedInv) {
-            const parsedInv: Invoice[] = JSON.parse(savedInv);
-            const cleanedInv = parsedInv.filter(
-              (inv) =>
-                !(
-                  inv.invoice_number === '26-27/CCG/377' &&
-                  (inv.customer_name || '').trim().toLowerCase() === 'edwqas'
-                )
-            );
-            localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(cleanedInv));
-            setInvoicesState(cleanedInv);
-          }
-          localStorage.setItem(testCleanupFlag, '1');
-        }
       } catch (_) {}
     }
 
-    // 2. Fetch live data from PostgreSQL
-    fetch('/api/crockery-rental/sync')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((res) => {
-        if (res && res.success && res.data) {
-          const d = res.data;
-          if (Array.isArray(d.items)) {
-            setItemsState(d.items);
-            try {
-              localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(d.items));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.customers)) {
-            setCustomersState(d.customers);
-            try {
-              localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(d.customers));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.bookings)) {
-            setBookingsState(d.bookings);
-            try {
-              localStorage.setItem(STORAGE_KEYS.BOOKINGS, JSON.stringify(d.bookings));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.ledger)) {
-            setLedgerState(d.ledger);
-            try {
-              localStorage.setItem(STORAGE_KEYS.LEDGER, JSON.stringify(d.ledger));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.invoices)) {
-            setInvoicesState(d.invoices);
-            try {
-              localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(d.invoices));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.payments)) {
-            setPaymentsState(d.payments);
-            try {
-              localStorage.setItem(STORAGE_KEYS.PAYMENTS, JSON.stringify(d.payments));
-            } catch (_) {}
-          }
-          if (Array.isArray(d.packages) && d.packages.length > 0) {
-            setPackagesState(d.packages);
-          }
-          if (d.profile) {
-            setProfileState(d.profile);
-            try {
-              localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(d.profile));
-            } catch (_) {}
-          }
+    // 2. Fetch authoritative live data from PostgreSQL (never auto-push stale localStorage on empty DB)
+    let cancelled = false;
+    fetch('/api/crockery-rental/sync', { cache: 'no-store' })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !json?.data) {
+          throw new Error(json?.error || `Failed to load Crockery Rental data (HTTP ${res.status})`);
         }
+        return json;
       })
-      .catch((err) => {
-        console.warn('Could not connect to PostgreSQL backend API, running with local state:', err);
+      .then((res) => {
+        if (cancelled) return;
+        const d = res.data;
+        setSyncError(null);
+
+        const nextItems: Item[] = Array.isArray(d.items) ? d.items : [];
+        const nextCustomers: Customer[] = Array.isArray(d.customers) ? d.customers : [];
+        const nextCustomerRates: CustomerItemRate[] = Array.isArray(d.customerRates) ? d.customerRates : [];
+        const nextBookings: Booking[] = Array.isArray(d.bookings) ? d.bookings : [];
+        const nextLedger: StockMovement[] = Array.isArray(d.ledger) ? d.ledger : [];
+        const nextInvoices: Invoice[] = Array.isArray(d.invoices) ? d.invoices : [];
+        const nextPayments: Payment[] = Array.isArray(d.payments) ? d.payments : [];
+        const nextProfile: BusinessProfile = d.profile || initialBusinessProfile;
+
+        profileRef.current = nextProfile;
+        itemsRef.current = nextItems;
+        customersRef.current = nextCustomers;
+        bookingsRef.current = nextBookings;
+        ledgerRef.current = nextLedger;
+        invoicesRef.current = nextInvoices;
+        paymentsRef.current = nextPayments;
+
+        setItemsState(nextItems);
+        setCustomersState(nextCustomers);
+        setCustomerRatesState(nextCustomerRates);
+        setBookingsState(nextBookings);
+        setLedgerState(nextLedger);
+        setInvoicesState(nextInvoices);
+        setPaymentsState(nextPayments);
+        setProfileState(nextProfile);
+
+        if (Array.isArray(d.packages)) {
+          setPackagesState(d.packages);
+        }
+
+        // Align localStorage cache strictly to authoritative server state
+        try {
+          localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(nextItems));
+          localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(nextCustomers));
+          localStorage.setItem(STORAGE_KEYS.CUSTOMER_RATES, JSON.stringify(nextCustomerRates));
+          localStorage.setItem(STORAGE_KEYS.BOOKINGS, JSON.stringify(nextBookings));
+          localStorage.setItem(STORAGE_KEYS.LEDGER, JSON.stringify(nextLedger));
+          localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(nextInvoices));
+          localStorage.setItem(STORAGE_KEYS.PAYMENTS, JSON.stringify(nextPayments));
+          localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(nextProfile));
+        } catch (_) {}
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        const msg = err?.message || 'Could not connect to PostgreSQL backend API';
+        console.error('[PostgreSQL Initial Sync Error]:', msg);
+        setSyncError(msg);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Role is authoritative and locked to authenticated user session
@@ -314,17 +292,19 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const updateProfile = (updates: Partial<BusinessProfile>) => {
-    setProfileState((prev) => {
-      const next = { ...prev, ...updates };
-      try {
-        localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(next));
-      } catch (_) {}
-      syncToPostgres('update_profile', next);
-      return next;
-    });
+    const next = { ...profileRef.current, ...updates };
+    profileRef.current = next;
+    setProfileState(next);
+    try {
+      localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(next));
+    } catch (_) {}
+    void syncToPostgres('update_profile', next).then((res) =>
+      reportSyncFailure('Failed to update business profile in PostgreSQL', res)
+    );
   };
 
   const saveItems = (newItems: Item[]) => {
+    itemsRef.current = newItems;
     setItemsState(newItems);
     try {
       localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(newItems));
@@ -332,6 +312,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const saveCustomers = (newCustomers: Customer[]) => {
+    customersRef.current = newCustomers;
     setCustomersState(newCustomers);
     try {
       localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(newCustomers));
@@ -339,6 +320,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const saveBookings = (newBookings: Booking[]) => {
+    bookingsRef.current = newBookings;
     setBookingsState(newBookings);
     try {
       localStorage.setItem(STORAGE_KEYS.BOOKINGS, JSON.stringify(newBookings));
@@ -346,6 +328,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const saveLedger = (newLedger: StockMovement[]) => {
+    ledgerRef.current = newLedger;
     setLedgerState(newLedger);
     try {
       localStorage.setItem(STORAGE_KEYS.LEDGER, JSON.stringify(newLedger));
@@ -353,6 +336,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const saveInvoices = (newInvoices: Invoice[]) => {
+    invoicesRef.current = newInvoices;
     setInvoicesState(newInvoices);
     try {
       localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(newInvoices));
@@ -360,6 +344,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   };
 
   const savePayments = (newPayments: Payment[]) => {
+    paymentsRef.current = newPayments;
     setPaymentsState(newPayments);
     try {
       localStorage.setItem(STORAGE_KEYS.PAYMENTS, JSON.stringify(newPayments));
@@ -409,7 +394,8 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   const createBooking = (
     data: Omit<Booking, 'id' | 'booking_number' | 'created_at' | 'status'> & { status?: Booking['status'] }
   ): Booking => {
-    const num = String(bookings.length + 101).padStart(4, '0');
+    const currentBookings = bookingsRef.current;
+    const num = String(currentBookings.length + 101).padStart(4, '0');
     const bookingNumber = `BKG-26-${num}`;
     const newBooking: Booking = {
       ...data,
@@ -419,36 +405,43 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       created_at: new Date().toISOString(),
     };
 
-    const nextBookings = [newBooking, ...bookings];
+    const nextBookings = [newBooking, ...currentBookings];
     saveBookings(nextBookings);
-    syncToPostgres('upsert_booking', newBooking);
+    void syncToPostgres('upsert_booking', newBooking).then((res) =>
+      reportSyncFailure('Failed to save booking to PostgreSQL', res)
+    );
 
-    // If advance paid > 0, record payment
+    // If advance paid > 0, record payment (booking already holds advance_paid)
     if (newBooking.advance_paid > 0) {
-      recordPayment({
-        booking_id: newBooking.id,
-        booking_number: newBooking.booking_number,
-        customer_id: newBooking.customer_id,
-        customer_name: newBooking.customer_name,
-        amount: newBooking.advance_paid,
-        method: 'UPI',
-        reference: `ADV-${newBooking.booking_number}`,
-        notes: 'Initial booking advance deposit',
-        date: new Date().toISOString(),
-        received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
-        direction: 'received',
-      });
+      recordPaymentInternal(
+        {
+          booking_id: newBooking.id,
+          booking_number: newBooking.booking_number,
+          customer_id: newBooking.customer_id,
+          customer_name: newBooking.customer_name,
+          amount: newBooking.advance_paid,
+          method: 'UPI',
+          reference: `ADV-${newBooking.booking_number}`,
+          notes: 'Initial booking advance deposit',
+          date: new Date().toISOString(),
+          received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
+          direction: 'received',
+        },
+        true
+      );
     }
 
     return newBooking;
   };
 
   const updateBooking = (id: string, updates: Partial<Booking>) => {
-    const nextBookings = bookings.map((b) => (b.id === id ? { ...b, ...updates } : b));
+    const nextBookings = bookingsRef.current.map((b) => (b.id === id ? { ...b, ...updates } : b));
     saveBookings(nextBookings);
     const updated = nextBookings.find((b) => b.id === id);
     if (updated) {
-      syncToPostgres('upsert_booking', updated);
+      void syncToPostgres('upsert_booking', updated).then((res) =>
+        reportSyncFailure('Failed to update booking in PostgreSQL', res)
+      );
     }
   };
 
@@ -460,22 +453,31 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     signature: string,
     driverName: string
   ) => {
-    const targetBooking = bookings.find((b) => b.id === bookingId);
+    const targetBooking = bookingsRef.current.find((b) => b.id === bookingId);
     if (!targetBooking) return;
 
-    const nowIso = new Date().toISOString();
+    const dispatchMap = new Map<string, number>();
+    for (const d of dispatches) {
+      if (d.quantity > 0) {
+        dispatchMap.set(d.itemId, d.quantity);
+      }
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const newLedgerEntries: StockMovement[] = [];
+    const updatedItemsBatch: Item[] = [];
 
     // Update item stock counts
-    const nextItems = items.map((item) => {
-      const match = dispatches.find((d) => d.itemId === item.id);
-      if (match && match.quantity > 0) {
+    const nextItems = itemsRef.current.map((item) => {
+      const dispatchQty = dispatchMap.get(item.id);
+      if (dispatchQty && dispatchQty > 0) {
         const movement: StockMovement = {
-          id: `mov-${Date.now()}-${item.id}`,
+          id: `mov-${nowMs}-${item.id}`,
           item_id: item.id,
           item_name: item.name,
           type: 'DISPATCH',
-          quantity: match.quantity,
+          quantity: dispatchQty,
           bucket_from: 'In godown',
           bucket_to: 'Out on rent',
           booking_id: targetBooking.id,
@@ -485,23 +487,31 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           created_at: nowIso,
         };
         newLedgerEntries.push(movement);
-        syncToPostgres('add_stock_movement', movement);
 
-        const newGodown = Math.max(0, item.in_godown - match.quantity);
-        const newRented = item.out_on_rent + match.quantity;
+        const newGodown = Math.max(0, item.in_godown - dispatchQty);
+        const newRented = item.out_on_rent + dispatchQty;
         const updatedItem = {
           ...item,
           in_godown: newGodown,
           out_on_rent: newRented,
         };
-        syncToPostgres('upsert_item', updatedItem);
+        updatedItemsBatch.push(updatedItem);
         return updatedItem;
       }
       return item;
     });
 
     saveItems(nextItems);
-    saveLedger([...newLedgerEntries, ...ledger]);
+    if (newLedgerEntries.length > 0) {
+      saveLedger([...newLedgerEntries, ...ledgerRef.current]);
+    }
+
+    if (updatedItemsBatch.length > 0 || newLedgerEntries.length > 0) {
+      void syncToPostgres('batch_stock_import', {
+        items: updatedItemsBatch,
+        movements: newLedgerEntries,
+      }).then((res) => reportSyncFailure('Failed to sync dispatch stock updates to PostgreSQL', res));
+    }
 
     // Update booking items and status
     const updatedItems = targetBooking.items.map((bi) => {
@@ -537,18 +547,23 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     signature: string,
     photosNote?: string
   ): Invoice => {
-    const targetBooking = bookings.find((b) => b.id === bookingId);
+    const targetBooking = bookingsRef.current.find((b) => b.id === bookingId);
     if (!targetBooking) throw new Error('Booking not found');
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const newLedgerEntries: StockMovement[] = [];
+    const updatedItemsBatch: Item[] = [];
     let calculatedDamageTotal = 0;
 
+    const returnMap = new Map(returns.map((r) => [r.itemId, r]));
+    const bookingItemMap = new Map(targetBooking.items.map((bi) => [bi.item_id, bi]));
+
     const nextBookingItems = targetBooking.items.map((bi) => {
-      const ret = returns.find((r) => r.itemId === bi.item_id);
+      const ret = returnMap.get(bi.item_id);
       const dispatched = bi.dispatched_quantity || bi.quantity;
-      const good = ret ? ret.returnedGood : dispatched;
-      const broken = ret ? ret.returnedBroken : 0;
+      const good = Math.min(dispatched, Math.max(0, ret ? ret.returnedGood : dispatched));
+      const broken = Math.min(dispatched - good, Math.max(0, ret ? ret.returnedBroken : 0));
       const missing = Math.max(0, dispatched - good - broken);
       const damageGrade = ret?.damageGrade || (broken > 0 ? 'broken' : 'none');
 
@@ -566,21 +581,23 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       };
     });
 
+    const cleaningEnabled = profileRef.current.cleaning_stage_enabled;
+
     // Update stock levels
-    const nextItems = items.map((item) => {
-      const ret = returns.find((r) => r.itemId === item.id);
+    const nextItems = itemsRef.current.map((item) => {
+      const ret = returnMap.get(item.id);
       if (!ret) return item;
 
-      const bi = targetBooking.items.find((i) => i.item_id === item.id);
+      const bi = bookingItemMap.get(item.id);
       const dispatched = bi ? bi.dispatched_quantity || bi.quantity : 0;
-      const good = ret.returnedGood;
-      const broken = ret.returnedBroken;
+      const good = Math.min(dispatched, Math.max(0, ret.returnedGood));
+      const broken = Math.min(dispatched - good, Math.max(0, ret.returnedBroken));
       const missing = Math.max(0, dispatched - good - broken);
 
-      const targetBucket = profile.cleaning_stage_enabled ? 'In cleaning' : 'In godown';
+      const targetBucket = cleaningEnabled ? 'In cleaning' : 'In godown';
       if (good > 0) {
-        const mGood: StockMovement = {
-          id: `mov-${Date.now()}-${item.id}-good`,
+        newLedgerEntries.push({
+          id: `mov-${nowMs}-${item.id}-good`,
           item_id: item.id,
           item_name: item.name,
           type: 'RETURN_GOOD',
@@ -592,14 +609,12 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           user: role.toUpperCase(),
           reason: `Returned good pieces from ${targetBooking.customer_name}`,
           created_at: nowIso,
-        };
-        newLedgerEntries.push(mGood);
-        syncToPostgres('add_stock_movement', mGood);
+        });
       }
 
       if (broken > 0) {
-        const mBroken: StockMovement = {
-          id: `mov-${Date.now()}-${item.id}-broken`,
+        newLedgerEntries.push({
+          id: `mov-${nowMs}-${item.id}-broken`,
           item_id: item.id,
           item_name: item.name,
           type: 'RETURN_BROKEN',
@@ -611,14 +626,12 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           user: role.toUpperCase(),
           reason: `Damage (${ret.damageGrade || 'broken'}) returned from ${targetBooking.customer_name}`,
           created_at: nowIso,
-        };
-        newLedgerEntries.push(mBroken);
-        syncToPostgres('add_stock_movement', mBroken);
+        });
       }
 
       if (missing > 0) {
-        const mMissing: StockMovement = {
-          id: `mov-${Date.now()}-${item.id}-missing`,
+        newLedgerEntries.push({
+          id: `mov-${nowMs}-${item.id}-missing`,
           item_id: item.id,
           item_name: item.name,
           type: 'RETURN_MISSING',
@@ -630,14 +643,12 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           user: role.toUpperCase(),
           reason: `Missing pieces on return from ${targetBooking.customer_name}`,
           created_at: nowIso,
-        };
-        newLedgerEntries.push(mMissing);
-        syncToPostgres('add_stock_movement', mMissing);
+        });
       }
 
       const newOutOnRent = Math.max(0, item.out_on_rent - dispatched);
-      const newInCleaning = profile.cleaning_stage_enabled ? item.in_cleaning + good : item.in_cleaning;
-      const newInGodown = !profile.cleaning_stage_enabled ? item.in_godown + good : item.in_godown;
+      const newInCleaning = cleaningEnabled ? item.in_cleaning + good : item.in_cleaning;
+      const newInGodown = !cleaningEnabled ? item.in_godown + good : item.in_godown;
       const newWrittenOff = item.written_off + broken + missing;
       const newTotal = item.total_quantity - (broken + missing);
 
@@ -649,12 +660,20 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         written_off: newWrittenOff,
         total_quantity: Math.max(0, newTotal),
       };
-      syncToPostgres('upsert_item', updatedItem);
+      updatedItemsBatch.push(updatedItem);
       return updatedItem;
     });
 
     saveItems(nextItems);
-    saveLedger([...newLedgerEntries, ...ledger]);
+    if (newLedgerEntries.length > 0) {
+      saveLedger([...newLedgerEntries, ...ledgerRef.current]);
+    }
+    if (updatedItemsBatch.length > 0 || newLedgerEntries.length > 0) {
+      void syncToPostgres('batch_stock_import', {
+        items: updatedItemsBatch,
+        movements: newLedgerEntries,
+      }).then((res) => reportSyncFailure('Failed to sync return stock updates to PostgreSQL', res));
+    }
 
     let lateFee = 0;
     const expectedReturnMs = new Date(targetBooking.expected_return_date).getTime();
@@ -664,7 +683,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       const dailyRentSum = targetBooking.items.reduce((sum, i) => {
         return sum + (i.rent_basis === 'per_day' ? i.quantity * i.rate_snapshot : 0);
       }, 0);
-      lateFee = Math.round(extraDays * dailyRentSum * (profile.late_fee_multiplier || 1.0));
+      lateFee = Math.round(extraDays * dailyRentSum * (profileRef.current.late_fee_multiplier || 1.0));
     }
 
     const updatedBooking: Booking = {
@@ -681,25 +700,24 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     updateBooking(bookingId, updatedBooking);
 
-    // Auto-generate invoice
-    return generateInvoice(bookingId, 18, 0, targetBooking.discount);
+    // Auto-generate invoice using the freshly updated booking (includes damage_charge & late_fee)
+    return buildAndSaveInvoice(updatedBooking, 18, 0, targetBooking.discount);
   };
 
-  // Generate sequential FY invoice
-  const generateInvoice = (
-    bookingId: string,
+  // Internal helper so returnBooking and generateInvoice share identical invoice calculation
+  const buildAndSaveInvoice = (
+    booking: Booking,
     taxRate: number = 18,
     damageWaiverAmount: number = 0,
     discountAmount?: number,
     firm: 'someshwar' | 'homeseva' = 'someshwar'
   ): Invoice => {
-    const booking = bookings.find((b) => b.id === bookingId);
-    if (!booking) throw new Error('Booking not found');
 
     const delDate = new Date(booking.delivery_date);
     const retDate = new Date(booking.actual_return_date || booking.expected_return_date);
     const diffDays = Math.max(1, Math.round((retDate.getTime() - delDate.getTime()) / 86400000) + 1);
 
+    const invoiceId = `inv-${Date.now()}`;
     const invoiceLines: InvoiceLine[] = [];
     let rentTotal = 0;
 
@@ -728,7 +746,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         id: `il-${Date.now()}-transport`,
         description: 'Transport & Delivery Logistics Charge',
         particulars: 'Transport & Delivery Logistics Charge',
-        hsn_sac: '997319',
+        hsn_sac: TRANSPORT_SAC_CODE,
         quantity: 1,
         rate: booking.transport_charge,
         per: 'Trip',
@@ -755,18 +773,29 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     const netDamage = Math.max(0, (booking.damage_charge || 0) - (damageWaiverAmount || 0));
     if (netDamage > 0) {
-      invoiceLines.push({
-        id: `il-${Date.now()}-damage`,
-        description: `Breakage & Missing Items Replacement${damageWaiverAmount > 0 ? ` (after waiver ₹${damageWaiverAmount})` : ''}`,
-        particulars: `Breakage & Missing Items Replacement`,
-        hsn_sac: '997319',
-        quantity: 1,
-        rate: netDamage,
-        per: 'Nos',
-        days: 1,
-        amount: netDamage,
-        type: 'damage',
-      });
+      const itemizedDamage = buildReturnDamageInvoiceLines(
+        booking.items,
+        booking.damage_charge || 0,
+        damageWaiverAmount || 0,
+        invoiceId
+      );
+
+      if (itemizedDamage.mode === 'itemized') {
+        invoiceLines.push(...itemizedDamage.lines);
+      } else {
+        invoiceLines.push({
+          id: `il-${Date.now()}-damage`,
+          description: `Breakage & Missing Items Replacement${damageWaiverAmount > 0 ? ` (after waiver ₹${damageWaiverAmount})` : ''}`,
+          particulars: `Breakage & Missing Items Replacement`,
+          hsn_sac: '997319',
+          quantity: 1,
+          rate: netDamage,
+          per: 'Nos',
+          days: 1,
+          amount: netDamage,
+          type: 'damage',
+        });
+      }
     }
 
     const disc = discountAmount !== undefined ? discountAmount : booking.discount || 0;
@@ -792,29 +821,36 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     const totalAmount = Math.max(0, roundedTotal);
     const balanceDue = Math.max(0, totalAmount - (booking.advance_paid || 0));
 
+    const currentInvoices = invoicesRef.current;
+    const nowDate = new Date();
+    const shortFy = getHomesevaShortFy(nowDate);
+    const fyLabel = getHomesevaYearLabel(nowDate);
     const invNum = firm === 'someshwar'
-      ? `${invoices.filter((i) => i.firm === 'someshwar').length + 28}`
-      : `26-27/CCG/${invoices.filter((i) => i.firm === 'homeseva').length + 377}`;
+      ? `${currentInvoices.filter((i) => i.firm === 'someshwar').length + 28}`
+      : `${shortFy}/CCG/${currentInvoices.filter((i) => i.firm === 'homeseva').length + 377}`;
 
     const newInvoice: Invoice = {
-      id: `inv-${Date.now()}`,
+      id: invoiceId,
       firm,
       invoice_number: invNum,
-      financial_year: '2026-2027',
+      financial_year: fyLabel,
       booking_id: booking.id,
       booking_number: booking.booking_number,
       customer_name: booking.customer_name,
       customer_phone: booking.customer_phone,
       customer_address: booking.customer_address,
       customer_gstin: '',
-      consignee_name: booking.customer_name,
-      consignee_address: booking.customer_address,
+      consignee_name:
+        booking.venue_name && booking.venue_name !== 'Venue TBD'
+          ? booking.venue_name
+          : booking.customer_name,
+      consignee_address: booking.venue_address || booking.customer_address,
       consignee_gstin: '',
       delivery_note: '',
-      dispatch_doc_no: `DC NO-${invoices.length + 352}`,
+      dispatch_doc_no: `DC NO-${currentInvoices.length + 352}`,
       delivery_date: booking.delivery_date,
       return_date: booking.actual_return_date || booking.expected_return_date,
-      event_date: booking.delivery_date,
+      event_date: booking.event_date || booking.delivery_date,
       rent_days: diffDays,
       rent_amount: rentTotal,
       transport_charge: booking.transport_charge,
@@ -828,221 +864,271 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       advance_paid: booking.advance_paid || 0,
       balance_due: balanceDue,
       status: balanceDue === 0 ? 'paid' : 'final',
-      issued_at: new Date().toISOString(),
+      issued_at: nowDate.toISOString(),
       issued_by: role === 'owner' ? 'Owner' : 'Manager',
-      remarks: `${invNum} / ${new Date().toLocaleDateString('en-IN')}`,
+      remarks: `${invNum} / ${nowDate.toLocaleDateString('en-IN')}`,
       lines: invoiceLines,
     };
 
-    saveInvoices([newInvoice, ...invoices]);
-    syncToPostgres('upsert_invoice', newInvoice);
+    saveInvoices([newInvoice, ...currentInvoices]);
+    void syncToPostgres('upsert_invoice', newInvoice).then((res) =>
+      reportSyncFailure('Failed to save invoice to PostgreSQL', res)
+    );
     return newInvoice;
   };
 
+  // Generate sequential FY invoice
+  const generateInvoice = (
+    bookingId: string,
+    taxRate: number = 18,
+    damageWaiverAmount: number = 0,
+    discountAmount?: number,
+    firm: 'someshwar' | 'homeseva' = 'someshwar'
+  ): Invoice => {
+    const booking = bookingsRef.current.find((b) => b.id === bookingId);
+    if (!booking) throw new Error('Booking not found');
+    return buildAndSaveInvoice(booking, taxRate, damageWaiverAmount, discountAmount, firm);
+  };
+
   const createInvoice = (inv: Invoice): Invoice => {
-    const next = [inv, ...invoices.filter((i) => i.id !== inv.id)];
+    const next = [inv, ...invoicesRef.current.filter((i) => i.id !== inv.id)];
     saveInvoices(next);
-    syncToPostgres('upsert_invoice', inv);
+    void syncToPostgres('upsert_invoice', inv).then((res) => {
+      reportSyncFailure('Failed to save invoice to PostgreSQL', res);
+    });
     return inv;
   };
 
   const updateInvoice = (id: string, updates: Partial<Invoice>) => {
-    const existing = invoices.find((i) => i.id === id);
+    const currentInvoices = invoicesRef.current;
+    const existing = currentInvoices.find((i) => i.id === id);
     if (!existing) return;
     const updated: Invoice = { ...existing, ...updates };
-    const next = invoices.map((i) => (i.id === id ? updated : i));
+    const next = currentInvoices.map((i) => (i.id === id ? updated : i));
     saveInvoices(next);
-    syncToPostgres('upsert_invoice', updated);
+    void syncToPostgres('upsert_invoice', updated).then((res) =>
+      reportSyncFailure('Failed to update invoice in PostgreSQL', res)
+    );
   };
 
   const deleteInvoice = (id: string) => {
-    const next = invoices.filter((i) => i.id !== id);
+    const next = invoicesRef.current.filter((i) => i.id !== id);
     saveInvoices(next);
-    syncToPostgres('delete_invoice', { id });
+    void syncToPostgres('delete_invoice', { id }).then((res) =>
+      reportSyncFailure('Failed to delete invoice in PostgreSQL', res)
+    );
   };
 
   // Record payment
-  const recordPayment = (paymentData: Omit<Payment, 'id'>) => {
+  const recordPaymentInternal = (
+    paymentData: Omit<Payment, 'id'>,
+    skipBookingAdvanceIncrement: boolean = false
+  ) => {
     const newPayment: Payment = {
       ...paymentData,
       id: `pay-${Date.now()}`,
     };
 
-    const nextPayments = [newPayment, ...payments];
+    const nextPayments = [newPayment, ...paymentsRef.current];
     savePayments(nextPayments);
-    syncToPostgres('record_payment', newPayment);
+    void syncToPostgres('record_payment', newPayment).then((res) =>
+      reportSyncFailure('Failed to record payment in PostgreSQL', res)
+    );
 
     // Update booking advance_paid or balance
     if (newPayment.direction === 'received') {
-      const b = bookings.find((bk) => bk.id === newPayment.booking_id);
-      if (b) {
-        updateBooking(b.id, {
-          advance_paid: (b.advance_paid || 0) + newPayment.amount,
-        });
+      if (!skipBookingAdvanceIncrement) {
+        const b = bookingsRef.current.find((bk) => bk.id === newPayment.booking_id);
+        if (b) {
+          updateBooking(b.id, {
+            advance_paid: (b.advance_paid || 0) + newPayment.amount,
+          });
+        }
       }
 
       // Update invoice balance_due
-      const inv = invoices.find((i) => i.booking_id === newPayment.booking_id);
+      const currentInvoices = invoicesRef.current;
+      const inv = currentInvoices.find((i) => i.booking_id === newPayment.booking_id);
       if (inv) {
         const nextBalance = Math.max(0, inv.balance_due - newPayment.amount);
-        const nextInvoices = invoices.map((i) =>
+        const nextInvoices = currentInvoices.map((i) =>
           i.id === inv.id ? { ...i, balance_due: nextBalance, status: (nextBalance === 0 ? 'paid' : 'final') as 'paid' | 'final' } : i
         );
         saveInvoices(nextInvoices);
         const updatedInvoice = nextInvoices.find((i) => i.id === inv.id);
         if (updatedInvoice) {
-          syncToPostgres('upsert_invoice', updatedInvoice);
+          void syncToPostgres('upsert_invoice', updatedInvoice).then((res) =>
+            reportSyncFailure('Failed to update invoice balance in PostgreSQL', res)
+          );
         }
       }
     }
   };
 
-  // Add Item
-  const addItem = (itemData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>) => {
-    const newItem: Item = {
-      ...itemData,
-      id: `item-${Date.now()}`,
-      in_godown: itemData.total_quantity,
-      out_on_rent: 0,
-      in_cleaning: 0,
-      written_off: 0,
-    };
-
-    saveItems([...items, newItem]);
-    syncToPostgres('upsert_item', newItem);
-
-    // Ledger opening entry
-    const movement: StockMovement = {
-      id: `mov-${Date.now()}`,
-      item_id: newItem.id,
-      item_name: newItem.name,
-      type: 'PURCHASE',
-      quantity: newItem.total_quantity,
-      bucket_to: 'In godown',
-      user: role.toUpperCase(),
-      reason: 'New stock added to inventory master',
-      created_at: new Date().toISOString(),
-    };
-
-    saveLedger([movement, ...ledger]);
-    syncToPostgres('add_stock_movement', movement);
+  const recordPayment = (paymentData: Omit<Payment, 'id'>) => {
+    recordPaymentInternal(paymentData, false);
   };
 
-  // Bulk Add Items from Excel
-  const bulkAddItems = (newItemsData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]) => {
+  // Add Item (with optional Opening Quantity defaulting to 0)
+  const addItem = (
+    itemData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'> & {
+      opening_quantity?: number | undefined;
+    }
+  ) => {
+    const { item: newItem, openingMovement } = createItemWithOpeningStock(itemData, role);
+
+    saveItems([...itemsRef.current, newItem]);
+    if (openingMovement) {
+      saveLedger([openingMovement, ...ledgerRef.current]);
+    }
+
+    void syncToPostgres('upsert_item_with_movement', {
+      item: newItem,
+      movement: openingMovement,
+    }).then((res) => {
+      reportSyncFailure('Failed to save item to PostgreSQL', res);
+    });
+  };
+
+  // Bulk Add Items from Excel (legacy signature backed by stockLogic + atomic batch endpoint)
+  const bulkAddItems = (
+    newItemsData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]
+  ) => {
     if (!newItemsData || newItemsData.length === 0) return;
     const now = Date.now();
     const createdItems: Item[] = [];
     const movements: StockMovement[] = [];
 
     newItemsData.forEach((itemData, idx) => {
-      const newItem: Item = {
-        ...itemData,
-        id: `item-${now}-${idx}`,
-        in_godown: itemData.total_quantity,
-        out_on_rent: 0,
-        in_cleaning: 0,
-        written_off: 0,
-      };
+      const { item: newItem, openingMovement } = createItemWithOpeningStock(
+        { ...itemData, id: `item-${now}-${idx}` },
+        role,
+        now + idx
+      );
       createdItems.push(newItem);
-
-      movements.push({
-        id: `mov-${now}-${idx}`,
-        item_id: newItem.id,
-        item_name: newItem.name,
-        type: 'PURCHASE',
-        quantity: newItem.total_quantity,
-        bucket_to: 'In godown',
-        user: role.toUpperCase(),
-        reason: 'Bulk stock imported from Excel spreadsheet',
-        created_at: new Date(now + idx).toISOString(),
-      });
+      if (openingMovement) {
+        movements.push(openingMovement);
+      }
     });
 
-    const nextItems = [...items, ...createdItems];
-    saveItems(nextItems);
-    createdItems.forEach((i) => syncToPostgres('upsert_item', i));
+    saveItems([...itemsRef.current, ...createdItems]);
+    if (movements.length > 0) {
+      saveLedger([...movements, ...ledgerRef.current]);
+    }
 
-    const nextLedger = [...movements, ...ledger];
-    saveLedger(nextLedger);
-    movements.forEach((m) => syncToPostgres('add_stock_movement', m));
+    void syncToPostgres('batch_stock_import', {
+      items: createdItems,
+      movements,
+    }).then((res) => {
+      reportSyncFailure('Failed to bulk import items', res);
+    });
+  };
+
+  // Stock Ledger Excel Import (auto-creates missing items or updates existing items + appends ledger)
+  const importStockFromExcel = (parsedRows: ParsedStockExcelRow[]) => {
+    const result = processStockExcelImport(itemsRef.current, parsedRows, role);
+    if (result.upsertedItems.length > 0) {
+      saveItems(result.nextItems);
+    }
+    if (result.movements.length > 0) {
+      saveLedger([...result.movements, ...ledgerRef.current]);
+    }
+    if (result.upsertedItems.length > 0 || result.movements.length > 0) {
+      void syncToPostgres('batch_stock_import', {
+        items: result.upsertedItems,
+        movements: result.movements,
+      }).then((res) => {
+        reportSyncFailure('Failed to sync Excel import to PostgreSQL', res);
+      });
+    }
+    return {
+      createdCount: result.createdCount,
+      updatedCount: result.updatedCount,
+      movementsCount: result.movements.length,
+      errors: result.errors,
+    };
   };
 
   const updateItem = (item: Item) => {
-    const nextItems = items.map((i) => (i.id === item.id ? item : i));
+    const nextItems = itemsRef.current.map((i) => (i.id === item.id ? item : i));
     saveItems(nextItems);
-    syncToPostgres('upsert_item', item);
+    void syncToPostgres('upsert_item', item).then((res) => {
+      reportSyncFailure('Failed to update item', res);
+    });
   };
 
-  // Stock Adjustment (Audit / Correction)
+  const deleteItem = async (itemId: string): Promise<{ ok: boolean; error?: string }> => {
+    const hasBookingRef = bookingsRef.current.some((b) => b.items.some((bi) => bi.item_id === itemId));
+    if (hasBookingRef) {
+      return {
+        ok: false,
+        error: 'Cannot delete this item because it is referenced in existing bookings.',
+      };
+    }
+
+    const res = await syncToPostgres('delete_item', { id: itemId });
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to delete item from PostgreSQL';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    saveItems(itemsRef.current.filter((i) => i.id !== itemId));
+    saveLedger(ledgerRef.current.filter((m) => m.item_id !== itemId));
+    return { ok: true };
+  };
+
+  // Stock Adjustment / Purchase / Breakage / Missing
   const addStockAdjustment = (
     itemId: string,
     type: StockMovementType,
     quantity: number,
     reason: string
-  ) => {
-    const item = items.find((i) => i.id === itemId);
-    if (!item) return;
-
-    let nextGodown = item.in_godown;
-    let nextTotal = item.total_quantity;
-
-    if (type === 'PURCHASE' || type === 'AUDIT_CORRECTION') {
-      nextGodown += quantity;
-      nextTotal += quantity;
-    } else if (type === 'ADJUSTMENT') {
-      nextGodown = Math.max(0, nextGodown + quantity);
-      nextTotal = Math.max(0, nextTotal + quantity);
+  ): { ok: boolean; error?: string } => {
+    const currentItems = itemsRef.current;
+    const item = currentItems.find((i) => i.id === itemId);
+    if (!item) {
+      return { ok: false, error: 'Selected item was not found.' };
     }
 
-    const nextItems = items.map((i) =>
-      i.id === itemId ? { ...i, in_godown: nextGodown, total_quantity: nextTotal } : i
-    );
+    const result = applyStockMovement(item, { type, quantity, reason }, role);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    const nextItems = currentItems.map((i) => (i.id === itemId ? result.item : i));
     saveItems(nextItems);
-    const updated = nextItems.find((i) => i.id === itemId);
-    if (updated) {
-      syncToPostgres('upsert_item', updated);
-    }
+    saveLedger([result.movement, ...ledgerRef.current]);
 
-    const movement: StockMovement = {
-      id: `mov-${Date.now()}`,
-      item_id: item.id,
-      item_name: item.name,
-      type,
-      quantity: Math.abs(quantity),
-      bucket_to: 'In godown',
-      user: role.toUpperCase(),
-      reason,
-      created_at: new Date().toISOString(),
-    };
+    void syncToPostgres('upsert_item_with_movement', {
+      item: result.item,
+      movement: result.movement,
+    }).then((res) => {
+      reportSyncFailure('Failed to sync stock movement', res);
+    });
 
-    saveLedger([movement, ...ledger]);
-    syncToPostgres('add_stock_movement', movement);
+    return { ok: true };
   };
 
-  // Wash done: moves from In Cleaning to In Godown
+  // Wash done: moves from In Cleaning to In Godown (atomic state + DB write)
   const markWashed = (itemId: string, quantity: number) => {
-    const item = items.find((i) => i.id === itemId);
+    const currentItems = itemsRef.current;
+    const item = currentItems.find((i) => i.id === itemId);
     if (!item || item.in_cleaning <= 0) return;
 
-    const actualQty = Math.min(item.in_cleaning, quantity);
-    const nextItems = items.map((i) =>
-      i.id === itemId
-        ? {
-            ...i,
-            in_cleaning: i.in_cleaning - actualQty,
-            in_godown: i.in_godown + actualQty,
-          }
-        : i
-    );
+    const actualQty = Math.min(item.in_cleaning, Math.max(0, quantity));
+    if (actualQty <= 0) return;
+
+    const updatedItem: Item = {
+      ...item,
+      in_cleaning: item.in_cleaning - actualQty,
+      in_godown: item.in_godown + actualQty,
+    };
+    const nextItems = currentItems.map((i) => (i.id === itemId ? updatedItem : i));
     saveItems(nextItems);
-    const updated = nextItems.find((i) => i.id === itemId);
-    if (updated) {
-      syncToPostgres('upsert_item', updated);
-    }
 
     const movement: StockMovement = {
-      id: `mov-${Date.now()}`,
+      id: `mov-${Date.now()}-${item.id}`,
       item_id: item.id,
       item_name: item.name,
       type: 'WASH_DONE',
@@ -1054,23 +1140,133 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       created_at: new Date().toISOString(),
     };
 
-    saveLedger([movement, ...ledger]);
-    syncToPostgres('add_stock_movement', movement);
+    saveLedger([movement, ...ledgerRef.current]);
+    void syncToPostgres('upsert_item_with_movement', {
+      item: updatedItem,
+      movement,
+    }).then((res) => reportSyncFailure('Failed to sync wash update to PostgreSQL', res));
+  };
+
+  // Batch wash all/multiple dirty items in one single atomic transaction
+  const markAllWashed = (entries?: { itemId: string; quantity: number }[]) => {
+    const currentItems = itemsRef.current;
+    const qtyOverrideMap = entries ? new Map(entries.map((e) => [e.itemId, e.quantity])) : null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const updatedItemsBatch: Item[] = [];
+    const movementsBatch: StockMovement[] = [];
+
+    const nextItems = currentItems.map((item) => {
+      if (item.in_cleaning <= 0) return item;
+      if (qtyOverrideMap && !qtyOverrideMap.has(item.id)) return item;
+      const requested = qtyOverrideMap ? (qtyOverrideMap.get(item.id) ?? item.in_cleaning) : item.in_cleaning;
+      const actualQty = Math.min(item.in_cleaning, Math.max(0, requested));
+      if (actualQty <= 0) return item;
+
+      const updatedItem: Item = {
+        ...item,
+        in_cleaning: item.in_cleaning - actualQty,
+        in_godown: item.in_godown + actualQty,
+      };
+      updatedItemsBatch.push(updatedItem);
+      movementsBatch.push({
+        id: `mov-${nowMs}-${item.id}-wash`,
+        item_id: item.id,
+        item_name: item.name,
+        type: 'WASH_DONE',
+        quantity: actualQty,
+        bucket_from: 'In cleaning',
+        bucket_to: 'In godown',
+        user: role.toUpperCase(),
+        reason: 'Cleaned, sanitized and restacked in warehouse',
+        created_at: nowIso,
+      });
+      return updatedItem;
+    });
+
+    if (updatedItemsBatch.length === 0) return;
+
+    saveItems(nextItems);
+    saveLedger([...movementsBatch, ...ledgerRef.current]);
+    void syncToPostgres('batch_stock_import', {
+      items: updatedItemsBatch,
+      movements: movementsBatch,
+    }).then((res) => reportSyncFailure('Failed to sync batch wash updates to PostgreSQL', res));
   };
 
   // Add Customer
   const addCustomer = (customerData: Omit<Customer, 'id' | 'created_at'>): Customer => {
     const newCustomer: Customer = {
       ...customerData,
+      name: customerData.name.trim(),
+      phone: (customerData.phone || '').trim(),
+      alt_phone: customerData.alt_phone?.trim() || undefined,
+      address: (customerData.address || '').trim(),
+      shipping_address: customerData.shipping_address?.trim() || undefined,
+      gstin: customerData.gstin?.trim().toUpperCase() || undefined,
+      notes: customerData.notes?.trim() || undefined,
       id: `cust-${Date.now()}`,
       created_at: new Date().toISOString(),
     };
-    saveCustomers([newCustomer, ...customers]);
-    syncToPostgres('upsert_customer', newCustomer);
+    saveCustomers([newCustomer, ...customersRef.current]);
+    void syncToPostgres('upsert_customer', newCustomer).then((res) => {
+      reportSyncFailure('Failed to save customer', res);
+    });
     return newCustomer;
   };
 
-  // Bulk Add Customers from Excel
+  // Update Customer
+  const updateCustomer = async (customer: Customer): Promise<{ ok: boolean; error?: string }> => {
+    const normalized: Customer = {
+      ...customer,
+      name: customer.name.trim(),
+      phone: (customer.phone || '').trim(),
+      alt_phone: customer.alt_phone?.trim() || undefined,
+      address: (customer.address || '').trim(),
+      shipping_address: customer.shipping_address?.trim() || undefined,
+      gstin: customer.gstin?.trim().toUpperCase() || undefined,
+      notes: customer.notes?.trim() || undefined,
+    };
+    const nextCustomers = customersRef.current.map((c) => (c.id === normalized.id ? normalized : c));
+    saveCustomers(nextCustomers);
+    const res = await syncToPostgres('upsert_customer', normalized);
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to update customer';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    return { ok: true };
+  };
+
+  // Delete Customer (FK-safe: blocks if customer has bookings)
+  const deleteCustomer = async (customerId: string): Promise<{ ok: boolean; error?: string }> => {
+    const hasBookingRef = bookingsRef.current.some((b) => b.customer_id === customerId);
+    if (hasBookingRef) {
+      return {
+        ok: false,
+        error: 'Cannot delete this customer because they have existing bookings.',
+      };
+    }
+
+    const res = await syncToPostgres('delete_customer', { id: customerId });
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to delete customer from PostgreSQL';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    saveCustomers(customersRef.current.filter((c) => c.id !== customerId));
+    setCustomerRatesState((prev) => {
+      const nextRates = prev.filter((r) => r.customer_id !== customerId);
+      try {
+        localStorage.setItem(STORAGE_KEYS.CUSTOMER_RATES, JSON.stringify(nextRates));
+      } catch (_) {}
+      return nextRates;
+    });
+    return { ok: true };
+  };
+
+  // Bulk Add Customers from Excel (single atomic bulk_sync transaction)
   const bulkAddCustomers = (newCustomersData: Omit<Customer, 'id' | 'created_at'>[]) => {
     if (!newCustomersData || newCustomersData.length === 0) return;
     const now = Date.now();
@@ -1078,21 +1274,76 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     newCustomersData.forEach((cData, idx) => {
       const newCustomer: Customer = {
         ...cData,
+        name: cData.name.trim(),
+        phone: (cData.phone || '').trim(),
+        alt_phone: cData.alt_phone?.trim() || undefined,
+        address: (cData.address || '').trim(),
+        shipping_address: cData.shipping_address?.trim() || undefined,
+        gstin: cData.gstin?.trim().toUpperCase() || undefined,
+        notes: cData.notes?.trim() || undefined,
         id: `cust-${now}-${idx}`,
         created_at: new Date(now + idx).toISOString(),
       };
       createdCustomers.push(newCustomer);
     });
-    const nextCustomers = [...customers, ...createdCustomers];
+    const nextCustomers = [...customersRef.current, ...createdCustomers];
     saveCustomers(nextCustomers);
-    createdCustomers.forEach((c) => syncToPostgres('upsert_customer', c));
+    void syncToPostgres('bulk_sync', { items: [], customers: createdCustomers }).then((res) =>
+      reportSyncFailure('Failed to bulk sync customers to PostgreSQL', res)
+    );
+  };
+
+  const getCustomerItemRate = useCallback(
+    (customerId: string | undefined, itemId: string): number | undefined => {
+      if (!customerId || !itemId) return undefined;
+      const found = customerRates.find((r) => r.customer_id === customerId && r.item_id === itemId);
+      return found ? Number(found.rate) : undefined;
+    },
+    [customerRates]
+  );
+
+  const saveCustomerRates = async (
+    customerId: string,
+    rates: { itemId: string; rate: number }[],
+    mode: 'replace' | 'merge' = 'replace'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await syncToPostgres('upsert_customer_rates', {
+      customerId,
+      rates,
+      mode,
+    });
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to save customer rate card';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    const savedForCustomer: CustomerItemRate[] = Array.isArray(res.data?.customerRates)
+      ? res.data.customerRates
+      : [];
+    setCustomerRatesState((prev) => {
+      const otherCustomers = prev.filter((r) => r.customer_id !== customerId);
+      const nextAll = [...otherCustomers, ...savedForCustomer];
+      try {
+        localStorage.setItem(STORAGE_KEYS.CUSTOMER_RATES, JSON.stringify(nextAll));
+      } catch (_) {}
+      return nextAll;
+    });
+    return { ok: true };
   };
 
   const resetAllData = () => {
+    profileRef.current = initialBusinessProfile;
+    itemsRef.current = initialItems;
+    customersRef.current = initialCustomers;
+    bookingsRef.current = initialBookings;
+    ledgerRef.current = initialLedger;
+    invoicesRef.current = initialInvoices;
+    paymentsRef.current = initialPayments;
     setRoleState(initialRole ?? 'owner');
     setProfileState(initialBusinessProfile);
     setItemsState(initialItems);
     setCustomersState(initialCustomers);
+    setCustomerRatesState([]);
     setBookingsState(initialBookings);
     setLedgerState(initialLedger);
     setInvoicesState(initialInvoices);
@@ -1100,7 +1351,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     if (typeof window !== 'undefined') {
       try {
-        localStorage.clear();
+        Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
       } catch (_) {}
     }
   };
@@ -1113,11 +1364,13 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       updateProfile,
       items,
       customers,
+      customerRates,
       bookings,
       ledger,
       invoices,
       payments,
       packages,
+      syncError,
       getAvailableStock,
       createBooking,
       updateBooking,
@@ -1130,11 +1383,18 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       recordPayment,
       addItem,
       bulkAddItems,
+      importStockFromExcel,
       updateItem,
+      deleteItem,
       addStockAdjustment,
       markWashed,
+      markAllWashed,
       addCustomer,
+      updateCustomer,
+      deleteCustomer,
       bulkAddCustomers,
+      getCustomerItemRate,
+      saveCustomerRates,
       resetAllData,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1143,11 +1403,13 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       profile,
       items,
       customers,
+      customerRates,
       bookings,
       ledger,
       invoices,
       payments,
       packages,
+      syncError,
       getAvailableStock,
     ]
   );

@@ -14,15 +14,32 @@ function getSecretKeyRaw(): string {
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-async function getCryptoKey(): Promise<CryptoKey> {
-  return await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(getSecretKeyRaw()),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify']
-  );
+let cachedSecretRaw: string | null = null;
+let cachedCryptoKeyPromise: Promise<CryptoKey> | null = null;
+
+function getCryptoKey(): Promise<CryptoKey> {
+  const secretRaw = getSecretKeyRaw();
+  if (cachedCryptoKeyPromise && cachedSecretRaw === secretRaw) {
+    return cachedCryptoKeyPromise;
+  }
+  cachedSecretRaw = secretRaw;
+  cachedCryptoKeyPromise = crypto.subtle
+    .importKey(
+      'raw',
+      encoder.encode(secretRaw),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify']
+    )
+    .catch((err) => {
+      if (cachedSecretRaw === secretRaw) {
+        cachedCryptoKeyPromise = null;
+      }
+      throw err;
+    });
+  return cachedCryptoKeyPromise;
 }
 
 function base64UrlEncode(buffer: ArrayBuffer | Uint8Array): string {
@@ -116,7 +133,7 @@ export async function verifySession(token: string | null | undefined): Promise<S
     if (!isValid) return null;
 
     const payloadBytes = base64UrlDecode(payloadB64);
-    const payloadStr = new TextDecoder().decode(payloadBytes);
+    const payloadStr = decoder.decode(payloadBytes);
     const payload: SessionPayload = JSON.parse(payloadStr);
 
     if (Date.now() > payload.exp) {

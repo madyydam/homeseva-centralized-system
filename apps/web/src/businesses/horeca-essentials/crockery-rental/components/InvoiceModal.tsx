@@ -1,18 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useInventory } from '../InventoryContext';
 import { Invoice, InvoiceFirm } from '../types';
-import { INVOICE_FIRMS } from '../firms';
+import { getFirmConfig } from '../firms';
 import { SomeshwarInvoiceTemplate } from './SomeshwarInvoiceTemplate';
 import { HomesevaInvoiceTemplate } from './HomesevaInvoiceTemplate';
 import {
   FileText,
-  Printer,
-  Share2,
   Download,
   X,
   CreditCard,
-  Building2,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 
@@ -20,15 +17,44 @@ interface InvoiceModalProps {
   invoice: Invoice;
   onClose: () => void;
   onRecordPayment?: (invoice: Invoice) => void;
+  autoDownload?: boolean;
 }
 
-export const InvoiceModal: React.FC<InvoiceModalProps> = ({ invoice, onClose, onRecordPayment }) => {
+export const InvoiceModal: React.FC<InvoiceModalProps> = ({
+  invoice,
+  onClose,
+  onRecordPayment,
+  autoDownload = false,
+}) => {
   const { updateInvoice, deleteInvoice, role } = useInventory();
   const canDelete = role === 'owner' || role === 'manager' || (role as string) === 'General Manager' || (role as string) === 'general_manager';
   const [currentFirm, setCurrentFirm] = useState<InvoiceFirm>(invoice.firm || 'someshwar');
-  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [zoomPercent] = useState<number>(100);
+  const [mounted, setMounted] = useState<boolean>(false);
 
-  const activeFirmConfig = INVOICE_FIRMS[currentFirm];
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    setCurrentFirm(invoice.firm || 'someshwar');
+  }, [invoice.id, invoice.firm]);
+
+  useEffect(() => {
+    if (!mounted || !autoDownload) return;
+    let rafId2 = 0;
+    const rafId1 = requestAnimationFrame(() => {
+      rafId2 = requestAnimationFrame(() => {
+        window.print();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(rafId1);
+      if (rafId2) cancelAnimationFrame(rafId2);
+    };
+  }, [mounted, autoDownload, invoice.id]);
+
+  const activeFirmConfig = getFirmConfig(currentFirm, invoice.issued_at || new Date());
 
   const handleSwitchFirm = (newFirm: InvoiceFirm) => {
     setCurrentFirm(newFirm);
@@ -37,12 +63,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ invoice, onClose, on
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
   const handleDownloadPDF = () => {
-    // Triggers standard print-to-PDF dialog in all browsers
+    // Triggers print / Save as PDF via isolated body-level print portal (1:1 multi-page A4)
     window.print();
   };
 
@@ -69,39 +91,45 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ invoice, onClose, on
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-2 sm:p-4 overflow-hidden">
-      {/* Explicit Print CSS so background colors & table layout print 1:1 on A4 page */}
+      {/* Explicit Print Portal CSS: hides app shell in print and renders invoice directly on body for exact 1:1 A4 & clean multi-page pagination */}
       <style>{`
+        #invoice-print-portal {
+          display: none;
+        }
         @media print {
           @page {
             size: A4 portrait;
-            margin: 8mm;
+            margin: 5mm;
           }
-          body {
-            visibility: hidden !important;
+          html, body {
+            height: auto !important;
+            overflow: visible !important;
             background: white !important;
             color: black !important;
             margin: 0 !important;
             padding: 0 !important;
           }
-          #invoice-print-area, #invoice-print-area * {
-            visibility: visible !important;
+          body > :not(#invoice-print-portal) {
+            display: none !important;
           }
-          #invoice-print-area {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
+          #invoice-print-portal {
+            display: block !important;
+            position: static !important;
             width: 100% !important;
-            max-width: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            border: none !important;
-            box-shadow: none !important;
             background: white !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          .no-print, .print\\:hidden {
-            display: none !important;
+          #invoice-print-portal thead {
+            display: table-header-group;
+          }
+          #invoice-print-portal tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+          #invoice-print-portal .print-keep-together {
+            break-inside: avoid;
+            page-break-inside: avoid;
           }
         }
       `}</style>
@@ -167,33 +195,28 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ invoice, onClose, on
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2">
-            {/* WhatsApp Share Button */}
+            {/* WhatsApp Share Icon Button */}
             <button
+              type="button"
               onClick={handleShareWhatsApp}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 transition cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white shadow-xs transition cursor-pointer"
               title="Share via WhatsApp"
+              aria-label="Share via WhatsApp"
             >
-              <Share2 className="h-4 w-4" />
-              <span className="hidden sm:inline">WhatsApp</span>
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4">
+                <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.47 0 .1 5.37.1 11.96c0 2.11.55 4.17 1.6 5.98L0 24l6.23-1.63a11.94 11.94 0 0 0 5.83 1.49h.01c6.59 0 11.96-5.37 11.96-11.96a11.88 11.88 0 0 0-3.51-8.42ZM12.07 21.84h-.01a9.89 9.89 0 0 1-5.05-1.38l-.36-.22-3.7.97.99-3.61-.24-.37a9.92 9.92 0 0 1-1.52-5.27c0-5.47 4.45-9.92 9.92-9.92a9.86 9.86 0 0 1 7.01 2.91 9.86 9.86 0 0 1 2.9 7.02c0 5.47-4.45 9.91-9.94 9.91Zm5.44-7.43c-.3-.15-1.76-.87-2.04-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.22 3.08.15.2 2.1 3.21 5.08 4.5.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35Z" />
+              </svg>
             </button>
 
-            {/* Download as PDF Button */}
+            {/* Download / Save as PDF Button */}
             <button
+              type="button"
               onClick={handleDownloadPDF}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-bold text-foreground hover:bg-muted shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
               title="Download or Save as PDF"
             >
-              <Download className="h-4 w-4 text-amber-600" />
-              <span className="hidden sm:inline">PDF</span>
-            </button>
-
-            {/* Print A4 Button */}
-            <button
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
-            >
-              <Printer className="h-4 w-4" />
-              <span>Print A4</span>
+              <Download className="h-4 w-4" />
+              <span>Download</span>
             </button>
 
             {/* Pay Button if balance due */}
@@ -252,6 +275,19 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ invoice, onClose, on
           </div>
         </div>
       </div>
+
+      {/* Dedicated Body Print Portal: prevents clipped single-page truncation on print/PDF */}
+      {mounted &&
+        createPortal(
+          <div id="invoice-print-portal">
+            {currentFirm === 'someshwar' ? (
+              <SomeshwarInvoiceTemplate invoice={invoice} />
+            ) : (
+              <HomesevaInvoiceTemplate invoice={invoice} />
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

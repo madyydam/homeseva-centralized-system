@@ -10,6 +10,10 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   private section: string;
   private isPushing = false;
   private pendingPush = false;
+  private isDestroyed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryAttempt = 0;
+  private readonly maxAutoRetries = 5;
   private subscribers: Array<() => void> = [];
   private onlineHandler?: () => void;
   private visibilityHandler?: () => void;
@@ -88,14 +92,16 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
    * Merges remote data into cache, or seeds PostgreSQL if remote is empty.
    */
   async syncFromRemote(): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.isDestroyed) return;
     try {
       const res = await fetch(`/api/business/${this.businessSlug}/sync?section=${encodeURIComponent(this.section)}`, {
         method: 'GET',
         headers: { 'Content-Type': 'application/json' },
       });
+      if (this.isDestroyed) return;
       if (res.ok) {
         const json = await res.json();
+        if (this.isDestroyed) return;
         if (json.success && json.data) {
           const remoteData = json.data;
           const hasRemoteData = Object.values(remoteData).some(
@@ -124,16 +130,22 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   }
 
   /**
-   * Pushes current workspace snapshot to PostgreSQL with retry queue.
+   * Pushes current workspace snapshot to PostgreSQL with bounded retry queue.
    */
   async pushToRemote(): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.isDestroyed) return;
     if (this.isPushing) {
       this.pendingPush = true;
       return;
     }
 
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+
     this.isPushing = true;
+    let shouldRetry = false;
     try {
       const res = await fetch(`/api/business/${this.businessSlug}/sync`, {
         method: 'POST',
@@ -141,19 +153,35 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
         body: JSON.stringify({ section: this.section, data: this.inMemoryCache }),
       });
 
-      if (!res.ok) {
-        // Queue retry if network/server is temporarily busy
-        this.pendingPush = true;
+      if (res.ok) {
+        this.retryAttempt = 0;
+      } else {
+        // Retry only on transient server/rate-limit/timeout statuses, never on 400/401/403/404
+        const isTransient = res.status >= 500 || res.status === 408 || res.status === 429;
+        if (isTransient) {
+          shouldRetry = true;
+        } else {
+          this.retryAttempt = 0;
+        }
       }
     } catch {
-      // Offline / network drop: saved in localStorage, will retry on 'online'
-      this.pendingPush = true;
+      // Offline / network drop: saved in localStorage, retry with backoff up to limit
+      shouldRetry = true;
     } finally {
       this.isPushing = false;
-      if (this.pendingPush) {
-        this.pendingPush = false;
-        // Schedule throttled retry after 3 seconds
-        setTimeout(() => this.pushToRemote(), 3000);
+      if (!this.isDestroyed) {
+        if (this.pendingPush) {
+          this.pendingPush = false;
+          this.retryAttempt = 0;
+          void this.pushToRemote();
+        } else if (shouldRetry && this.retryAttempt < this.maxAutoRetries) {
+          const delayMs = Math.min(30000, 3000 * Math.pow(2, this.retryAttempt));
+          this.retryAttempt += 1;
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            void this.pushToRemote();
+          }, delayMs);
+        }
       }
     }
   }
@@ -163,16 +191,23 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   }
 
   setData(updater: (prev: T) => T | void) {
+    if (this.isDestroyed) return;
+    this.retryAttempt = 0;
     const updated = updater(this.inMemoryCache);
     if (updated !== undefined) {
       this.inMemoryCache = updated;
     }
     this.persistLocal();
     this.notify();
-    this.pushToRemote();
+    void this.pushToRemote();
   }
 
   destroy() {
+    this.isDestroyed = true;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     if (typeof window !== 'undefined') {
       if (this.onlineHandler) window.removeEventListener('online', this.onlineHandler);
       if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);

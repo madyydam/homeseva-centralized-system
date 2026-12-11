@@ -1,36 +1,62 @@
-import React, { useState, useRef } from 'react';
-import { Item, ItemCategory, RentBasis } from '../types';
+import React, { useState, useRef, useMemo } from 'react';
+import { Item } from '../types';
+import { parseStockExcelRows, ParsedStockExcelRow } from '../stockLogic';
 import {
   X,
   Upload,
   Download,
   FileSpreadsheet,
   CheckCircle2,
-  AlertTriangle,
   AlertCircle,
-  FileText,
-  Layers,
   ArrowRight,
 } from 'lucide-react';
 
 interface ImportItemsExcelModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImportSuccess: (items: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]) => void;
+  existingItems: Item[];
+  onImportSuccess: (rows: ParsedStockExcelRow[]) => void;
 }
 
 export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
   isOpen,
   onClose,
+  existingItems,
   onImportSuccess,
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [parsedItems, setParsedItems] = useState<Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]>([]);
+  const [parsedRows, setParsedRows] = useState<ParsedStockExcelRow[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const previewStatuses = useMemo(() => {
+    const knownNames = new Set(existingItems.map((i) => i.name.trim().toLowerCase()));
+    return parsedRows.map((row) => {
+      const key = row.name.trim().toLowerCase();
+      const isExisting = knownNames.has(key);
+      if (!isExisting && (row.type === 'PURCHASE' || (row.type === 'ADJUSTMENT' && row.quantity > 0))) {
+        knownNames.add(key);
+      }
+      return isExisting;
+    });
+  }, [existingItems, parsedRows]);
+
   if (!isOpen) return null;
+
+  const resetModalState = () => {
+    setSelectedFile(null);
+    setParsedRows([]);
+    setErrors([]);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleClose = () => {
+    resetModalState();
+    onClose();
+  };
 
   // 1. Download Sample Pre-Formatted Excel Template (.xlsx)
   const handleDownloadSampleTemplate = async () => {
@@ -40,73 +66,60 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
       const sampleData = [
         {
           'Item Name': 'Bone China Dinner Plates (10-inch)',
+          'Quantity': 500,
+          'Type': 'Purchase',
           'Category': 'plates',
-          'Pack Size': 25,
-          'Rent Per Day': 10,
-          'Rent Basis': 'per_day',
-          'Replacement Cost': 120,
-          'Total Quantity': 500,
-          'Low Stock Alert Threshold': 50,
+          'Pack': 25,
+          'Reason': 'Opening stock batch from supplier',
         },
         {
           'Item Name': 'Water Goblet Glasses (300ml)',
+          'Quantity': 480,
+          'Type': 'Purchase',
           'Category': 'glassware',
-          'Pack Size': 24,
-          'Rent Per Day': 6,
-          'Rent Basis': 'per_day',
-          'Replacement Cost': 65,
-          'Total Quantity': 480,
-          'Low Stock Alert Threshold': 48,
+          'Pack': 24,
+          'Reason': 'New stock procurement',
         },
         {
           'Item Name': 'Porcelain Soup Bowls (6-inch)',
+          'Quantity': 300,
+          'Type': '',
           'Category': 'bowls',
-          'Pack Size': 20,
-          'Rent Per Day': 5,
-          'Rent Basis': 'per_day',
-          'Replacement Cost': 55,
-          'Total Quantity': 300,
-          'Low Stock Alert Threshold': 40,
+          'Pack': 20,
+          'Reason': 'Type omitted defaults to Purchase',
+        },
+        {
+          'Item Name': 'Bone China Dinner Plates (10-inch)',
+          'Quantity': 5,
+          'Type': 'Breakage',
+          'Category': '',
+          'Pack': '',
+          'Reason': 'Godown handling breakage write-off',
         },
         {
           'Item Name': 'Stainless Steel Dessert Spoon',
+          'Quantity': 20,
+          'Type': 'Adjustment',
           'Category': 'cutlery',
-          'Pack Size': 50,
-          'Rent Per Day': 2,
-          'Rent Basis': 'per_day',
-          'Replacement Cost': 25,
-          'Total Quantity': 600,
-          'Low Stock Alert Threshold': 50,
-        },
-        {
-          'Item Name': 'Melamine Handi Curry Serving Bowl',
-          'Category': 'serving',
-          'Pack Size': 10,
-          'Rent Per Day': 15,
-          'Rent Basis': 'per_day',
-          'Replacement Cost': 180,
-          'Total Quantity': 100,
-          'Low Stock Alert Threshold': 20,
+          'Pack': 50,
+          'Reason': 'Physical stock count adjustment',
         },
       ];
 
       const worksheet = XLSX.utils.json_to_sheet(sampleData);
 
-      // Auto-fit column widths
       worksheet['!cols'] = [
         { wch: 36 }, // Item Name
+        { wch: 12 }, // Quantity
+        { wch: 14 }, // Type
         { wch: 14 }, // Category
-        { wch: 12 }, // Pack Size
-        { wch: 14 }, // Rent Per Day
-        { wch: 14 }, // Rent Basis
-        { wch: 18 }, // Replacement Cost
-        { wch: 16 }, // Total Quantity
-        { wch: 25 }, // Low Stock Alert Threshold
+        { wch: 10 }, // Pack
+        { wch: 34 }, // Reason
       ];
 
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Crockery Items Template');
-      XLSX.writeFile(workbook, 'Crockery_Items_Sample_Template.xlsx');
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Stock Ledger Import');
+      XLSX.writeFile(workbook, 'Crockery_Stock_Ledger_Template.xlsx');
     } catch (err) {
       console.error('Failed to generate sample template:', err);
       alert('Could not download sample template. Please try again.');
@@ -118,7 +131,7 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
     setSelectedFile(file);
     setIsProcessing(true);
     setErrors([]);
-    setParsedItems([]);
+    setParsedRows([]);
 
     try {
       const XLSX = await import('xlsx');
@@ -139,92 +152,50 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
         return;
       }
 
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+      const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
 
-      if (rows.length === 0) {
+      if (rawRows.length === 0) {
         setErrors(['No data rows found in the uploaded file. Please populate the sheet before uploading.']);
         setIsProcessing(false);
         return;
       }
 
-      const validCategories: ItemCategory[] = ['plates', 'bowls', 'glassware', 'cups', 'cutlery', 'serving'];
-      const parsed: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[] = [];
-      const validationIssues: string[] = [];
-
-      rows.forEach((row, index) => {
-        // Robust flexible header mapping
-        const name = (
-          row['Item Name'] ||
-          row['item_name'] ||
-          row['Name'] ||
-          row['name'] ||
-          row['Title'] ||
-          row['Item'] ||
-          ''
-        ).toString().trim();
-
-        if (!name) {
-          validationIssues.push(`Row ${index + 2}: Item Name is missing.`);
-          return;
-        }
-
-        const rawCategory = (
-          row['Category'] ||
-          row['category'] ||
-          'plates'
-        ).toString().trim().toLowerCase();
-
-        const category: ItemCategory = validCategories.includes(rawCategory as ItemCategory)
-          ? (rawCategory as ItemCategory)
-          : 'plates';
-
-        const packSize = Math.max(1, parseInt(row['Pack Size'] || row['pack_size'] || '25', 10) || 25);
-        const rentPerDay = Math.max(0.5, parseFloat(row['Rent Per Day'] || row['rent_per_day'] || row['Rent'] || '10') || 10);
-        const rentBasis: RentBasis = (row['Rent Basis'] || row['rent_basis'] || '').toString().toLowerCase().includes('event')
-          ? 'per_event'
-          : 'per_day';
-        const replacementCost = Math.max(1, parseFloat(row['Replacement Cost'] || row['replacement_cost'] || row['Cost'] || '100') || 100);
-        const totalQuantity = Math.max(1, parseInt(row['Total Quantity'] || row['total_quantity'] || row['Quantity'] || row['Stock'] || '100', 10) || 100);
-        const lowStockThreshold = Math.max(5, parseInt(row['Low Stock Alert Threshold'] || row['low_stock_threshold'] || '20', 10) || Math.round(totalQuantity * 0.2));
-
-        parsed.push({
-          name,
-          category,
-          pack_size: packSize,
-          rent_per_day: rentPerDay,
-          rent_basis: rentBasis,
-          replacement_cost: replacementCost,
-          total_quantity: totalQuantity,
-          low_stock_threshold: lowStockThreshold,
-          active: true,
-        });
-      });
-
-      if (parsed.length === 0 && validationIssues.length > 0) {
-        setErrors(validationIssues);
-      } else {
-        setParsedItems(parsed);
-        if (validationIssues.length > 0) {
-          setErrors(validationIssues.slice(0, 5)); // show top 5 issues if any skipped
-        }
+      const { rows, errors: validationIssues } = parseStockExcelRows(rawRows);
+      setParsedRows(rows);
+      if (validationIssues.length > 0) {
+        setErrors(validationIssues.slice(0, 8));
       }
     } catch (err: any) {
       console.error('Error parsing Excel file:', err);
-      setErrors([`Failed to process file: ${err.message || 'Invalid Excel format'}`]);
+      setErrors([`Failed to process file: ${err?.message || 'Invalid Excel format'}`]);
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleConfirmImport = () => {
-    if (parsedItems.length === 0) return;
-    onImportSuccess(parsedItems);
+    if (parsedRows.length === 0) return;
+    onImportSuccess(parsedRows);
+    resetModalState();
     onClose();
+  };
+
+  const getMovementBadge = (type: ParsedStockExcelRow['type']) => {
+    switch (type) {
+      case 'PURCHASE':
+        return <span className="bg-cyan-500/10 text-cyan-700 px-1.5 py-0.5 rounded text-[10px] font-bold">PURCHASE</span>;
+      case 'RETURN_BROKEN':
+        return <span className="bg-amber-500/10 text-amber-700 px-1.5 py-0.5 rounded text-[10px] font-bold">BREAKAGE</span>;
+      case 'RETURN_MISSING':
+        return <span className="bg-rose-500/10 text-rose-700 px-1.5 py-0.5 rounded text-[10px] font-bold">MISSING</span>;
+      case 'ADJUSTMENT':
+        return <span className="bg-slate-500/10 text-slate-700 px-1.5 py-0.5 rounded text-[10px] font-bold">ADJUSTMENT</span>;
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="relative w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="relative w-full max-w-3xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-start justify-between pb-3 border-b border-slate-100">
           <div className="flex items-center space-x-3">
@@ -232,45 +203,46 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
               <FileSpreadsheet className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">Import Crockery Inventory from Excel</h2>
+              <h2 className="text-base font-bold text-slate-900">Import Stock Movements &amp; Items via Excel</h2>
               <p className="text-xs text-slate-500">
-                Bulk add crockery products, rental rates, and warehouse stocks using spreadsheet files (.xlsx, .xls, .csv)
+                Auto-creates missing Item Master products (with optional Category &amp; Pack) and records Purchase, Breakage, Missing, or Adjustment movements.
               </p>
             </div>
           </div>
           <button
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+            type="button"
+            onClick={handleClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Step 1: Download Sample Pre-Formatted Template */}
+        {/* Step 1: Download Sample Pre-Formatted Excel Template */}
         <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center space-x-2 text-xs font-bold text-amber-900">
               <Download className="h-4 w-4 text-amber-600" />
-              <span>Step 1: Download Pre-Formatted Excel Template</span>
+              <span>Step 1: Download Pre-Formatted Stock Template</span>
             </div>
             <button
               type="button"
               onClick={handleDownloadSampleTemplate}
-              className="inline-flex items-center space-x-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 shadow-xs transition"
+              className="inline-flex items-center space-x-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 shadow-xs transition cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Download Sample Template (.xlsx)</span>
             </button>
           </div>
           <p className="text-[11.5px] text-amber-800/90 leading-relaxed">
-            Download our verified sample spreadsheet containing the correct column structure (`Item Name`, `Category`, `Pack Size`, `Rent Per Day`, `Total Quantity`, `Replacement Cost`). Open it in Excel, fill your items, and upload below.
+            Columns: <strong>Item Name</strong> (required), <strong>Quantity</strong> (required), and optional <strong>Type</strong> (defaults to <code>Purchase</code>; supports <code>Purchase</code>, <code>Breakage</code>, <code>Missing</code>, <code>Adjustment</code>), <strong>Category</strong>, <strong>Pack</strong>, and <strong>Reason</strong>.
           </p>
         </div>
 
         {/* Step 2: Upload File Area */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-slate-700">
-            Step 2: Upload Your Filled Excel File (.xlsx, .xls, .csv)
+            Step 2: Upload Your Filled Excel / CSV File (.xlsx, .xls, .csv)
           </label>
           <div
             onClick={() => fileInputRef.current?.click()}
@@ -292,7 +264,7 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
                 <Upload className="h-5 w-5" />
               </div>
               <div className="text-xs font-bold text-slate-800">
-                {selectedFile ? selectedFile.name : 'Click to Browse or Drag & Drop Excel Sheet'}
+                {selectedFile ? selectedFile.name : 'Click to Browse Excel or CSV File'}
               </div>
               <p className="text-[11px] text-slate-400">Supported formats: Microsoft Excel (.xlsx, .xls), CSV (.csv)</p>
             </div>
@@ -304,7 +276,7 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 space-y-1">
             <div className="flex items-center space-x-1.5 font-bold">
               <AlertCircle className="h-4 w-4 text-rose-600" />
-              <span>Validation Warning:</span>
+              <span>Validation Warnings:</span>
             </div>
             <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
               {errors.map((err, i) => (
@@ -314,15 +286,17 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
           </div>
         )}
 
-        {/* Step 3: Preview Parsed Items */}
-        {parsedItems.length > 0 && (
+        {/* Step 3: Preview Parsed Stock Rows */}
+        {parsedRows.length > 0 && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-2 text-xs font-bold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                <span>Ready to Import: {parsedItems.length} Crockery Products Verified</span>
+                <span>Ready to Import: {parsedRows.length} Stock Movement Row{parsedRows.length > 1 ? 's' : ''}</span>
               </div>
-              <span className="text-[11px] text-slate-400 font-medium">Showing preview of first 5 items</span>
+              <span className="text-[11px] text-slate-400 font-medium">
+                Showing {Math.min(10, parsedRows.length)} of {parsedRows.length} rows
+              </span>
             </div>
 
             <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
@@ -330,28 +304,43 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
                 <thead className="bg-slate-100 text-[11px] text-slate-700 font-bold border-b border-slate-200">
                   <tr>
                     <th className="py-2 px-3">Item Name</th>
-                    <th className="py-2 px-2.5">Category</th>
-                    <th className="py-2 px-2.5 text-center">Pack</th>
-                    <th className="py-2 px-2.5 text-right">Rent/Day</th>
-                    <th className="py-2 px-2.5 text-center">Stock</th>
-                    <th className="py-2 px-2.5 text-right">Cost</th>
+                    <th className="py-2 px-2.5">Target</th>
+                    <th className="py-2 px-2.5">Type</th>
+                    <th className="py-2 px-2.5 text-center">Qty</th>
+                    <th className="py-2 px-2.5">Category / Pack</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-[11.5px]">
-                  {parsedItems.slice(0, 5).map((item, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 font-bold text-slate-900">{item.name}</td>
-                      <td className="py-2 px-2.5">
-                        <span className="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase">
-                          {item.category}
-                        </span>
-                      </td>
-                      <td className="py-2 px-2.5 text-center text-slate-600">{item.pack_size} pcs</td>
-                      <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-900">₹{item.rent_per_day}</td>
-                      <td className="py-2 px-2.5 text-center font-mono font-bold text-emerald-700">{item.total_quantity}</td>
-                      <td className="py-2 px-2.5 text-right font-mono text-slate-600">₹{item.replacement_cost}</td>
-                    </tr>
-                  ))}
+                  {parsedRows.slice(0, 10).map((row, idx) => {
+                    const isExisting = previewStatuses[idx];
+                    return (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="py-2 px-3 font-bold text-slate-900">{row.name}</td>
+                        <td className="py-2 px-2.5">
+                          {isExisting ? (
+                            <span className="bg-emerald-500/10 text-emerald-700 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                              Existing Item
+                            </span>
+                          ) : (
+                            <span className="bg-blue-500/10 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                              New Item
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-2.5">{getMovementBadge(row.type)}</td>
+                        <td className="py-2 px-2.5 text-center font-mono font-bold text-slate-900">
+                          {row.type === 'RETURN_BROKEN' || row.type === 'RETURN_MISSING'
+                            ? `-${row.quantity}`
+                            : row.quantity > 0
+                            ? `+${row.quantity}`
+                            : row.quantity}
+                        </td>
+                        <td className="py-2 px-2.5 text-slate-600">
+                          {row.category || 'plates'} • {row.pack_size ?? 25} pcs
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -362,18 +351,18 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
         <div className="flex items-center justify-end space-x-2.5 pt-3 border-t border-slate-100">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+            onClick={handleClose}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
-            disabled={parsedItems.length === 0 || isProcessing}
+            disabled={parsedRows.length === 0 || isProcessing}
             onClick={handleConfirmImport}
             className="inline-flex items-center space-x-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2 text-xs font-bold shadow-sm transition cursor-pointer"
           >
-            <span>Confirm &amp; Add {parsedItems.length} Products to Inventory</span>
+            <span>Confirm &amp; Post {parsedRows.length} Stock Entr{parsedRows.length === 1 ? 'y' : 'ies'}</span>
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>

@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
-import Link from 'next/link';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { InventoryProvider, useInventory } from './InventoryContext';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
@@ -24,6 +23,7 @@ import { NewBookingModal } from './components/NewBookingModal';
 import { Booking, Invoice, UserRole } from './types';
 import { BusinessDashboardProps } from '../../types';
 import { logoutUser } from '@/lib/clientAuth';
+import { APP_BUILD_VERSION } from '@/lib/appVersion';
 import {
   LayoutDashboard,
   Calendar,
@@ -35,11 +35,15 @@ import {
   Droplets,
   TrendingUp,
   Settings,
-  User,
-  ArrowLeft,
   PanelLeftClose,
   PanelLeftOpen,
-  ShieldCheck,
+  KeyRound,
+  LogOut,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
 
@@ -72,10 +76,10 @@ export function CrockeryRentalApp({ role: propRole }: BusinessDashboardProps = {
   );
 }
 
-const CLIENT_BUILD_ID = process.env.NEXT_PUBLIC_BUILD_ID || 'dev';
+const CLIENT_BUILD_ID = APP_BUILD_VERSION;
 
 function MainApp({ displayRole }: { displayRole?: string | undefined }) {
-  const { role, bookings, invoices, generateInvoice } = useInventory();
+  const { role, bookings, invoices, generateInvoice, syncError } = useInventory();
   const { isSidebarCollapsed, toggleSidebar } = useSidebarCollapse();
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -97,31 +101,162 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
   const [dispatchBookingTarget, setDispatchBookingTarget] = useState<Booking | null>(null);
   const [returnBookingTarget, setReturnBookingTarget] = useState<Booking | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [autoDownloadInvoice, setAutoDownloadInvoice] = useState(false);
   const [paymentBookingTarget, setPaymentBookingTarget] = useState<Booking | null>(null);
   const [paymentInvoiceTarget, setPaymentInvoiceTarget] = useState<Invoice | null>(null);
 
   const [bookingDetailTarget, setBookingDetailTarget] = useState<Booking | null>(null);
+
+  // Account Tap Menu (Logout + Reset Password)
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [showMobileAccountMenu, setShowMobileAccountMenu] = useState(false);
+  const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showOldPw, setShowOldPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [isResettingPw, setIsResettingPw] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const mobileAccountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (accountMenuRef.current && !accountMenuRef.current.contains(target)) {
+        setShowAccountMenu(false);
+      }
+      if (mobileAccountMenuRef.current && !mobileAccountMenuRef.current.contains(target)) {
+        setShowMobileAccountMenu(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setShowAccountMenu(false);
+        setShowMobileAccountMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
+
+  const roleBadgeLabel = displayRole
+    ? `${role === 'owner' ? '👑 ' : role === 'manager' ? '💼 ' : role === 'godown' ? '📦 ' : role === 'accountant' ? '📊 ' : '📞 '}${displayRole}`
+    : role === 'owner'
+    ? '👑 Owner'
+    : role === 'manager'
+    ? '💼 Manager'
+    : role === 'counter'
+    ? '📞 Counter Staff'
+    : role === 'godown'
+    ? '📦 Godown Staff'
+    : role === 'accountant'
+    ? '📊 Accountant'
+    : `${role}`;
+
+  const roleEmoji = role === 'owner' ? '👑' : role === 'manager' ? '💼' : role === 'godown' ? '📦' : role === 'accountant' ? '📊' : '📞';
+
+  const openResetPasswordModal = () => {
+    setShowAccountMenu(false);
+    setShowMobileAccountMenu(false);
+    setOldPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowOldPw(false);
+    setShowNewPw(false);
+    setPwError(null);
+    setPwSuccess(null);
+    setShowResetPasswordModal(true);
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isResettingPw) return;
+    setPwError(null);
+    setPwSuccess(null);
+
+    if (!oldPassword.trim() || !newPassword.trim()) {
+      setPwError('Old password aur New password dono required hain.');
+      return;
+    }
+    if (newPassword.trim().length < 6) {
+      setPwError('New password kam se kam 6 characters ka hona chahiye.');
+      return;
+    }
+    if (confirmPassword.trim() !== newPassword.trim()) {
+      setPwError('New password aur Confirm password match nahi kar rahe.');
+      return;
+    }
+    if (oldPassword.trim() === newPassword.trim()) {
+      setPwError('New password old password se alag hona chahiye.');
+      return;
+    }
+
+    setIsResettingPw(true);
+    try {
+      const res = await fetch('/api/auth/role/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: oldPassword.trim(),
+          newPassword: newPassword.trim(),
+          confirmPassword: confirmPassword.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        setPwError(json?.error || 'Password update nahi ho paaya.');
+      } else {
+        setPwSuccess(json?.message || 'Password successfully change ho gaya!');
+        setOldPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      }
+    } catch (err: any) {
+      setPwError(err?.message || 'Network error while resetting password.');
+    } finally {
+      setIsResettingPw(false);
+    }
+  };
 
   const overdueCount = useMemo(() => {
     return bookings.filter((b) => b.status === 'Overdue').length;
   }, [bookings]);
 
   // Auto-update popup: poll /api/version to detect new server builds immediately
-  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [latestServerBuild, setLatestServerBuild] = useState<string | null>(null);
+  const [dismissedBuild, setDismissedBuild] = useState<string | null>(null);
+  const updateAvailable = Boolean(
+    latestServerBuild &&
+      latestServerBuild !== CLIENT_BUILD_ID &&
+      latestServerBuild !== dismissedBuild
+  );
+
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('_v')) {
+        url.searchParams.delete('_v');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+
     const checkUpdate = async () => {
       try {
         const res = await fetch(`/api/version?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         const serverBuild = data?.buildId;
-        if (
-          serverBuild &&
-          serverBuild !== 'dev' &&
-          CLIENT_BUILD_ID !== 'dev' &&
-          serverBuild !== CLIENT_BUILD_ID
-        ) {
-          setUpdateAvailable(true);
+        if (serverBuild && serverBuild !== CLIENT_BUILD_ID) {
+          setLatestServerBuild(serverBuild);
+        } else if (serverBuild === CLIENT_BUILD_ID) {
+          setLatestServerBuild(null);
         }
       } catch {}
     };
@@ -146,7 +281,9 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
         await Promise.all(keys.map((k) => window.caches.delete(k)));
       }
     } catch {}
-    window.location.reload();
+    const url = new URL(window.location.href);
+    url.searchParams.set('_v', latestServerBuild || String(Date.now()));
+    window.location.replace(url.toString());
   };
 
   const navItems = useMemo(
@@ -191,6 +328,15 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
             className="shrink-0 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black transition active:scale-95 cursor-pointer"
           >
             Update Now
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissedBuild(latestServerBuild)}
+            title="Dismiss"
+            aria-label="Close update notification"
+            className="shrink-0 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -284,76 +430,121 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
               })}
             </div>
 
-            {/* Bottom Pinned Active Role Display (read-only — set from login) */}
-            <div className="pt-2 mt-auto border-t border-slate-800/80 space-y-2">
-              {!isSidebarCollapsed ? (
-                <div className="rounded-xl bg-slate-950/80 p-2.5 border border-slate-800/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 font-bold uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5">
-                      <ShieldCheck className="h-3.5 w-3.5 text-amber-500" />
-                      <span>Signed In As</span>
-                    </span>
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  </div>
-                  <div className="w-full rounded-lg bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-bold text-amber-400 capitalize">
-                    {displayRole
-                      ? `${role === 'owner' ? '👑 ' : role === 'manager' ? '💼 ' : role === 'godown' ? '📦 ' : role === 'accountant' ? '📊 ' : '📞 '}${displayRole}`
-                      : role === 'owner'
-                      ? '👑 Owner'
-                      : role === 'manager'
-                      ? '💼 Manager'
-                      : role === 'counter'
-                      ? '📞 Counter Staff'
-                      : role === 'godown'
-                      ? '📦 Godown Staff'
-                      : role === 'accountant'
-                      ? '📊 Accountant'
-                      : `${role}`}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex justify-center" title={`Role: ${role}`}>
-                  <div className="h-8 w-8 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-amber-400">
-                    <ShieldCheck className="h-4 w-4" />
-                  </div>
+            {/* Bottom Role Pill Only — Tap for Reset Password & Logout */}
+            <div ref={accountMenuRef} className="pt-2 mt-auto border-t border-slate-800/80 relative">
+              {showAccountMenu && (
+                <div
+                  className={`absolute bottom-full mb-2 ${
+                    isSidebarCollapsed ? 'left-0 w-44' : 'left-0 right-0'
+                  } rounded-xl border border-slate-700/80 bg-slate-950 p-1.5 shadow-2xl z-50 space-y-1`}
+                >
+                  <button
+                    type="button"
+                    onClick={openResetPasswordModal}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-amber-400 transition cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span>Reset Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => logoutUser('crockery-rental')}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 transition cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5 shrink-0" />
+                    <span>Logout</span>
+                  </button>
                 </div>
               )}
 
-              {/* Portal Exit */}
-              <button
-                onClick={() => logoutUser('crockery-rental')}
-                title={isSidebarCollapsed ? 'Exit to Portal' : undefined}
-                className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-300 transition cursor-pointer"
-              >
-                <ArrowLeft className="h-3 w-3" />
-                {!isSidebarCollapsed && <span>Exit to Portal</span>}
-              </button>
+              {!isSidebarCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAccountMenu((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 rounded-xl bg-slate-950/90 hover:bg-slate-800/90 border border-slate-800 px-3 py-2 text-xs font-bold text-amber-400 capitalize transition cursor-pointer"
+                >
+                  <span className="truncate">{roleBadgeLabel}</span>
+                  <ChevronUp
+                    className={`h-3.5 w-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+                      showAccountMenu ? 'rotate-180 text-amber-400' : ''
+                    }`}
+                  />
+                </button>
+              ) : (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAccountMenu((v) => !v)}
+                    title={roleBadgeLabel}
+                    className="h-9 w-9 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 flex items-center justify-center text-sm cursor-pointer transition"
+                  >
+                    {roleEmoji}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </aside>
 
         {/* Center Main Tabbed Content Area */}
         <main className="flex-1 min-w-0">
-          {/* Mobile Tab Scroller */}
-          <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-3 mb-4 border-b border-slate-200">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition ${
-                    isActive
-                      ? 'bg-amber-600 text-white font-bold shadow-xs'
-                      : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+          {syncError && (
+            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              Database Sync Warning: {syncError}
+            </div>
+          )}
+          {/* Mobile Tab Scroller + Compact Account Pill */}
+          <div className="md:hidden flex items-center gap-2 pb-3 mb-4 border-b border-slate-200">
+            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setActiveTab(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition ${
+                      isActive
+                        ? 'bg-amber-600 text-white font-bold shadow-xs'
+                        : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div ref={mobileAccountMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowMobileAccountMenu((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-amber-400 cursor-pointer"
+              >
+                <span>{roleBadgeLabel}</span>
+              </button>
+              {showMobileAccountMenu && (
+                <div className="absolute right-0 mt-1.5 w-44 rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl z-50 space-y-1">
+                  <button
+                    type="button"
+                    onClick={openResetPasswordModal}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-amber-400 cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Reset Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => logoutUser('crockery-rental')}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Logout</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Active View Dispatcher */}
@@ -384,6 +575,7 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
               onDispatch={(b) => setDispatchBookingTarget(b)}
               onReturn={(b) => setReturnBookingTarget(b)}
               onInvoice={(b) => {
+                setAutoDownloadInvoice(false);
                 const existing = invoices.find((inv) => inv.booking_id === b.id);
                 if (existing) {
                   setSelectedInvoice(existing);
@@ -399,7 +591,14 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
 
           {activeTab === 'invoices' && (
             <InvoicesView
-              onSelectInvoice={(inv) => setSelectedInvoice(inv)}
+              onSelectInvoice={(inv) => {
+                setAutoDownloadInvoice(false);
+                setSelectedInvoice(inv);
+              }}
+              onDownloadInvoice={(inv) => {
+                setAutoDownloadInvoice(true);
+                setSelectedInvoice(inv);
+              }}
               onRecordPayment={(inv) => setPaymentInvoiceTarget(inv)}
             />
           )}
@@ -450,9 +649,14 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
       {selectedInvoice && (
         <InvoiceModal
           invoice={selectedInvoice}
-          onClose={() => setSelectedInvoice(null)}
+          autoDownload={autoDownloadInvoice}
+          onClose={() => {
+            setSelectedInvoice(null);
+            setAutoDownloadInvoice(false);
+          }}
           onRecordPayment={(inv) => {
             setSelectedInvoice(null);
+            setAutoDownloadInvoice(false);
             setPaymentInvoiceTarget(inv);
           }}
         />
@@ -467,6 +671,127 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
             setPaymentInvoiceTarget(null);
           }}
         />
+      )}
+
+      {/* Self-Service Reset Password Modal */}
+      {showResetPasswordModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white">
+                  <KeyRound className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Reset Password</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Account: <span className="font-bold text-slate-700">{roleBadgeLabel}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetPasswordModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleResetPasswordSubmit} className="p-5 space-y-4 text-xs">
+              {pwError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 font-bold text-rose-600">
+                  {pwError}
+                </div>
+              )}
+              {pwSuccess && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 font-bold text-emerald-700 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{pwSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-slate-600 block mb-1">
+                  Old (Current) Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showOldPw ? 'text' : 'password'}
+                    required
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldPw((v) => !v)}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showOldPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-slate-600 block mb-1">
+                  New Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewPw ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPw((v) => !v)}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showNewPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-slate-600 block mb-1">
+                  Confirm New Password *
+                </label>
+                <input
+                  type={showNewPw ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowResetPasswordModal(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  {pwSuccess ? 'Done' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResettingPw}
+                  className="rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 px-5 py-2 font-black text-white shadow-xs cursor-pointer"
+                >
+                  {isResettingPw ? 'Updating...' : 'Change Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

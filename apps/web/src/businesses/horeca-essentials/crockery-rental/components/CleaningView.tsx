@@ -3,7 +3,7 @@ import { useInventory } from '../InventoryContext';
 import { Droplets, CheckCircle2, Layers, ArrowRight, Sparkles } from 'lucide-react';
 
 export const CleaningView: React.FC = () => {
-  const { items, markWashed, role } = useInventory();
+  const { items, markWashed, markAllWashed, role } = useInventory();
   const [washQty, setWashQty] = useState<Record<string, number>>({});
 
   const { itemsInCleaning, totalInCleaning } = useMemo(() => {
@@ -57,7 +57,7 @@ export const CleaningView: React.FC = () => {
           <button
             onClick={() => {
               if (window.confirm('Mark ALL dirty items as washed and restocked?')) {
-                itemsInCleaning.forEach((item) => markWashed(item.id, item.in_cleaning));
+                markAllWashed();
               }
             }}
             className="inline-flex items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-xs font-bold text-white hover:bg-purple-700 transition"

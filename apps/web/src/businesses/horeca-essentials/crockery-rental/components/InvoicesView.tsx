@@ -1,24 +1,31 @@
 import React, { useState, useMemo } from 'react';
 import { useInventory } from '../InventoryContext';
 import { Invoice, InvoiceFirm } from '../types';
-import { INVOICE_FIRMS } from '../firms';
+import { getFirmConfig } from '../firms';
 import { CreateInvoiceModal } from './CreateInvoiceModal';
+import { UploadInvoiceModal } from './UploadInvoiceModal';
 import {
   FileText,
   Search,
   PlusCircle,
-  Share2,
+  Download,
   CreditCard,
   Eye,
   Trash2,
+  UploadCloud,
 } from 'lucide-react';
 
 interface InvoicesViewProps {
   onSelectInvoice: (invoice: Invoice) => void;
+  onDownloadInvoice?: (invoice: Invoice) => void;
   onRecordPayment: (invoice: Invoice) => void;
 }
 
-export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onRecordPayment }) => {
+export const InvoicesView: React.FC<InvoicesViewProps> = ({
+  onSelectInvoice,
+  onDownloadInvoice,
+  onRecordPayment,
+}) => {
   const { invoices, deleteInvoice, role } = useInventory();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'final'>('all');
@@ -26,6 +33,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
 
   // New Create Invoice Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadedInvoiceData, setUploadedInvoiceData] = useState<Partial<Invoice> | null>(null);
 
   const canDelete =
     role === 'owner' ||
@@ -48,11 +57,13 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
     });
   }, [invoices, statusFilter, firmFilter, search]);
 
-  const { totalBilled, totalOutstanding, someshwarCount, homesevaCount } = useMemo(() => {
+  const { totalBilled, totalOutstanding, someshwarCount, homesevaCount, unpaidCount, paidCount } = useMemo(() => {
     let billed = 0;
     let outstanding = 0;
     let someshwar = 0;
     let homeseva = 0;
+    let paid = 0;
+    let unpaid = 0;
     for (let i = 0; i < invoices.length; i++) {
       const inv = invoices[i];
       if (!inv) continue;
@@ -63,35 +74,21 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
       } else {
         someshwar++;
       }
+      if (inv.status === 'paid') {
+        paid++;
+      } else {
+        unpaid++;
+      }
     }
     return {
       totalBilled: billed,
       totalOutstanding: outstanding,
       someshwarCount: someshwar,
       homesevaCount: homeseva,
+      unpaidCount: unpaid,
+      paidCount: paid,
     };
   }, [invoices]);
-
-  const handleShareWhatsApp = (inv: Invoice) => {
-    const firm = INVOICE_FIRMS[inv.firm || 'someshwar'];
-    const phone = (inv.customer_phone || '').replace(/\D/g, '');
-    const cleanPhone = phone.length === 10 ? `91${phone}` : phone;
-    const text = encodeURIComponent(
-      `Hello ${inv.customer_name},\n\n` +
-        `Your official Tax & Rental Invoice from *${firm.name}* is ready:\n` +
-        `• Invoice No: *#${inv.invoice_number}*\n` +
-        `• Total Amount: *₹${inv.total_amount.toLocaleString('en-IN')}*\n` +
-        `• Advance Received: *₹${(inv.advance_paid || 0).toLocaleString('en-IN')}*\n` +
-        `• *Balance Due: ₹${inv.balance_due.toLocaleString('en-IN')}*\n\n` +
-        `Bank Details:\n` +
-        `A/c Name: ${firm.bank.accountHolder}\n` +
-        `Bank: ${firm.bank.bankName}\n` +
-        `A/c No: ${firm.bank.accountNumber}\n` +
-        `IFSC: ${firm.bank.branchAndIfsc}\n\n` +
-        `Thank you for choosing ${firm.name}!`
-    );
-    window.open(`https://wa.me/${cleanPhone}?text=${text}`, '_blank');
-  };
 
   const handleDeleteInvoice = (e: React.MouseEvent, inv: Invoice) => {
     e.stopPropagation();
@@ -102,29 +99,31 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
 
   const handleInvoiceCreated = (created: Invoice) => {
     setShowCreateModal(false);
+    setUploadedInvoiceData(null);
     onSelectInvoice(created);
+  };
+
+  const handleInvoiceExtracted = (data: Partial<Invoice>) => {
+    setUploadedInvoiceData(data);
+    setShowUploadModal(false);
+    setShowCreateModal(true);
   };
 
   return (
     <div className="space-y-6">
       {/* Top Header Card */}
       <div className="rounded-2xl border border-border bg-card p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileText className="h-5 w-5 text-amber-600" />
-              <h2 className="text-lg font-black text-foreground">
-                Invoices & Billing Hub
-              </h2>
-            </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Dual-firm billing (Someshwar Enterprises & Homeseva 2024-2025) with exact PDF formats, A4 printing & PDF download.
-            </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 shrink-0">
+            <FileText className="h-5 w-5 text-amber-600" />
+            <h2 className="text-lg font-black text-foreground whitespace-nowrap">
+              Invoices &amp; Billing Hub
+            </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 sm:flex-nowrap flex-wrap">
             {/* Search Input */}
-            <div className="relative w-full sm:w-64">
+            <div className="relative flex-1 sm:w-56">
               <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <input
                 type="text"
@@ -135,10 +134,25 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
               />
             </div>
 
+            {/* Upload Action Button */}
+            <button
+              type="button"
+              onClick={() => setShowUploadModal(true)}
+              title="Upload Invoice"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-600/30 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-400 active:scale-95 transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <UploadCloud className="h-4 w-4" />
+              <span>Upload</span>
+            </button>
+
             {/* Create Invoice Action Button */}
             <button
-              onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition cursor-pointer"
+              type="button"
+              onClick={() => {
+                setUploadedInvoiceData(null);
+                setShowCreateModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition cursor-pointer whitespace-nowrap shrink-0"
             >
               <PlusCircle className="h-4 w-4" />
               <span>Create Invoice</span>
@@ -209,7 +223,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
                     : 'bg-muted/40 text-amber-600 hover:bg-amber-500/10'
                 }`}
               >
-                Unpaid / Due ({invoices.filter((i) => i.status !== 'paid').length})
+                Unpaid / Due ({unpaidCount})
               </button>
               <button
                 onClick={() => setStatusFilter('paid')}
@@ -219,7 +233,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
                     : 'bg-muted/40 text-emerald-600 hover:bg-emerald-500/10'
                 }`}
               >
-                Paid ({invoices.filter((i) => i.status === 'paid').length})
+                Paid ({paidCount})
               </button>
             </div>
           </div>
@@ -279,7 +293,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
               <tbody className="divide-y divide-border font-medium">
                 {filteredInvoices.map((inv) => {
                   const firmKey = inv.firm === 'homeseva' ? 'homeseva' : 'someshwar';
-                  const firmConfig = INVOICE_FIRMS[firmKey] || INVOICE_FIRMS.someshwar;
+                  const firmConfig = getFirmConfig(firmKey, inv.issued_at || new Date());
                   const itemCount = (inv.lines || []).filter((l) => l.type !== 'tax').length;
 
                   return (
@@ -371,11 +385,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
                           </button>
 
                           <button
-                            onClick={() => handleShareWhatsApp(inv)}
-                            title="Send via WhatsApp"
-                            className="p-1.5 rounded-lg border border-border text-muted-foreground hover:text-emerald-600 hover:border-emerald-500/40 hover:bg-emerald-500/10 transition cursor-pointer"
+                            onClick={() => (onDownloadInvoice ? onDownloadInvoice(inv) : onSelectInvoice(inv))}
+                            title="Download PDF"
+                            aria-label="Download PDF"
+                            className="p-1.5 rounded-lg border border-border text-muted-foreground hover:text-amber-600 hover:border-amber-500/40 hover:bg-amber-500/10 transition cursor-pointer"
                           >
-                            <Share2 className="h-3.5 w-3.5" />
+                            <Download className="h-3.5 w-3.5" />
                           </button>
 
                           {inv.balance_due > 0 && (
@@ -411,10 +426,21 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ onSelectInvoice, onR
       {/* CREATE INVOICE MODAL */}
       {showCreateModal && (
         <CreateInvoiceModal
-          onClose={() => setShowCreateModal(false)}
+          onClose={() => {
+            setShowCreateModal(false);
+            setUploadedInvoiceData(null);
+          }}
           onInvoiceCreated={handleInvoiceCreated}
+          initialData={uploadedInvoiceData || undefined}
         />
       )}
+
+      {/* UPLOAD INVOICE MODAL */}
+      <UploadInvoiceModal
+        isOpen={showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        onInvoiceExtracted={handleInvoiceExtracted}
+      />
     </div>
   );
 };

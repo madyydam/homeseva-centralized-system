@@ -193,7 +193,7 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
               <h3 className="text-xl font-bold text-foreground">Return & Inspection Recorded!</h3>
               <p className="text-sm text-muted-foreground mt-1">
                 Stock balances have been reconciled: Good pieces moved to{' '}
-                <strong>{profile.cleaning_stage_enabled ? 'In Cleaning' : 'In Godown'}</strong>, and broken/missing pieces written off to the loss ledger.
+                <strong>{profile.cleaning_stage_enabled ? 'In Cleaning' : 'In Godown'}</strong>, and broken/missing pieces automatically deducted from Main stock & logged to the Stock Ledger.
               </p>
             </div>
 
@@ -310,10 +310,15 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                         <div>
                           <span className="font-semibold text-foreground text-sm">
                             {item.item_name}
+                            {(item.is_custom || item.item_id?.startsWith('custom-')) && (
+                              <span className="ml-2 rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 uppercase">
+                                Custom
+                              </span>
+                            )}
                           </span>
                           <p className="text-xs text-muted-foreground mt-0.5">
                             Total Dispatched: <strong className="text-foreground">{dispatched} pcs</strong>
-                            {role !== 'godown' && (
+                            {role !== 'godown' && item.replacement_cost_snapshot > 0 && (
                               <span> • Replacement cost: ₹{item.replacement_cost_snapshot}/pc</span>
                             )}
                           </p>
@@ -351,9 +356,10 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                             value={current.good}
                             onChange={(e) => {
                               const val = Math.min(dispatched, Math.max(0, parseInt(e.target.value) || 0));
+                              const clampedBroken = Math.min(current.broken, dispatched - val);
                               setReturnCounts((prev) => ({
                                 ...prev,
-                                [item.item_id]: { ...current, good: val },
+                                [item.item_id]: { ...current, good: val, broken: clampedBroken },
                               }));
                             }}
                             className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-bold"
@@ -371,13 +377,14 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                             max={dispatched - current.good}
                             value={current.broken}
                             onChange={(e) => {
-                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              const maxBroken = Math.max(0, dispatched - current.good);
+                              const val = Math.min(maxBroken, Math.max(0, parseInt(e.target.value) || 0));
                               setReturnCounts((prev) => ({
                                 ...prev,
                                 [item.item_id]: {
                                   ...current,
                                   broken: val,
-                                  damageGrade: val > 0 && current.damageGrade === 'none' ? 'broken' : current.damageGrade,
+                                  damageGrade: val > 0 && current.damageGrade === 'none' ? 'broken' : val === 0 ? 'none' : current.damageGrade,
                                 },
                               }));
                             }}

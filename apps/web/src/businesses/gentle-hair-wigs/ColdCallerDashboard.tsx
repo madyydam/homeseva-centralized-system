@@ -17,7 +17,12 @@ import {
 import { BusinessDashboardProps } from '../types';
 import { gentleHairWigsConfig } from './config';
 import { CrmView } from './CrmView';
-import { DailyReportingView } from './DailyReportingView';
+import { DailyReportingView } from '../adjs/DailyReportingView';
+import {
+  AttendanceDayStatus,
+  evaluateAttendanceStatus,
+  getIstNowParts,
+} from '../adjs/attendanceUtils';
 import { logoutUser } from '@/lib/clientAuth';
 import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
 
@@ -92,14 +97,21 @@ export function ColdCallerDashboard({
 
     if (typeof window !== 'undefined') {
       try {
-        const cached = localStorage.getItem('homeseva_session_gentle-hair-wigs') || localStorage.getItem('homeseva_current_user');
-        if (cached) {
-          const p = JSON.parse(cached);
+        const directSession = localStorage.getItem('homeseva_session_gentle-hair-wigs');
+        const fallbackUser = localStorage.getItem('homeseva_current_user');
+        let parsed: any = directSession ? JSON.parse(directSession) : null;
+        if (!parsed && fallbackUser) {
+          const fb = JSON.parse(fallbackUser);
+          if (fb?.businessSlug === 'gentle-hair-wigs' || fb?.businessSlug === '3') {
+            parsed = fb;
+          }
+        }
+        if (parsed) {
           setProfile((prev) => ({
-            id: prev.id || p.memberId || '',
-            name: prev.name || p.memberName || p.name || '',
-            email: prev.email || p.email || '',
-            role: prev.role || p.role || 'Cold Caller',
+            id: prev.id || parsed.memberId || '',
+            name: prev.name || parsed.memberName || parsed.name || '',
+            email: prev.email || parsed.email || '',
+            role: prev.role || parsed.role || 'Cold Caller',
           }));
         }
       } catch {}
@@ -131,21 +143,37 @@ export function ColdCallerDashboard({
 
   // Active navigation tab for the Cold Caller
   const [activeTab, setActiveTab] = useState<'sheet' | 'annual' | 'follow-up' | 'converted' | 'daily-reporting'>('sheet');
-  const [todayStatus, setTodayStatus] = useState<'PENDING' | 'IN_PROGRESS' | 'PRESENT' | 'HALF_DAY' | 'LEAVE' | 'HOLIDAY'>('PENDING');
+  const [todayStatus, setTodayStatus] = useState<AttendanceDayStatus | 'Not Punched'>('Not Punched');
+
+  const activeMemberId = profile.id || memberId || '';
 
   const checkStatus = useCallback(async () => {
+    if (!activeMemberId) return;
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const res = await fetch(`/api/gentle-hair-wigs/daily-reports?branch=all&date=${today}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.reports) && data.reports.length > 0) {
-        const myReport = data.reports[0];
-        setTodayStatus(myReport.status || 'PENDING');
-      } else {
-        setTodayStatus('PENDING');
+      const todayYmd = getIstNowParts().dateYmd;
+      const [repRes, leaveRes] = await Promise.all([
+        fetch(`/api/gentle-hair-wigs/daily-report?memberId=${encodeURIComponent(activeMemberId)}&date=${todayYmd}`, {
+          cache: 'no-store',
+        }),
+        fetch(`/api/gentle-hair-wigs/leave-applications?memberId=${encodeURIComponent(activeMemberId)}`, {
+          cache: 'no-store',
+        }),
+      ]);
+      const [repData, leaveData] = await Promise.all([
+        repRes.ok ? repRes.json().catch(() => null) : null,
+        leaveRes.ok ? leaveRes.json().catch(() => null) : null,
+      ]);
+      const targetYmd = repData?.todayYmd || todayYmd;
+      if (repData?.success && repData.report?.punch_in) {
+        setTodayStatus(evaluateAttendanceStatus(repData.report.punch_in, repData.report.punch_out, true));
+        return;
       }
+      const hasApprovedLeaveToday =
+        Array.isArray(leaveData?.applications) &&
+        leaveData.applications.some((a: any) => a.leave_date === targetYmd && a.status === 'Accepted');
+      setTodayStatus(hasApprovedLeaveToday ? 'Leave' : 'Not Punched');
     } catch {}
-  }, []);
+  }, [activeMemberId]);
 
   useEffect(() => {
     checkStatus();
@@ -220,26 +248,14 @@ export function ColdCallerDashboard({
                     {item.id === 'daily-reporting' && (
                       <span
                         className={`text-[9.5px] font-black px-2 py-0.5 rounded-full uppercase ${
-                          todayStatus === 'PRESENT'
+                          todayStatus === 'Full Day'
                             ? isActive ? 'bg-white text-emerald-800' : 'bg-emerald-100 text-emerald-800'
-                            : todayStatus === 'HALF_DAY'
-                            ? isActive ? 'bg-white text-amber-900' : 'bg-amber-100 text-amber-900'
-                            : todayStatus === 'IN_PROGRESS'
+                            : todayStatus === 'Late' || todayStatus === 'Half Day' || todayStatus === 'Working'
                             ? isActive ? 'bg-white text-amber-900' : 'bg-amber-100 text-amber-900'
                             : isActive ? 'bg-white text-rose-800' : 'bg-rose-100 text-rose-800'
                         }`}
                       >
-                        {todayStatus === 'PRESENT'
-                          ? 'Reported'
-                          : todayStatus === 'HALF_DAY'
-                          ? 'Half Day'
-                          : todayStatus === 'LEAVE'
-                          ? 'Leave'
-                          : todayStatus === 'HOLIDAY'
-                          ? 'Holiday'
-                          : todayStatus === 'IN_PROGRESS'
-                          ? 'Active'
-                          : 'Pending'}
+                        {todayStatus}
                       </span>
                     )}
                   </button>
@@ -397,7 +413,7 @@ export function ColdCallerDashboard({
                               : 'text-amber-700/80 group-hover:text-amber-600 group-hover:scale-105'
                           }`}
                         />
-                        {isSidebarCollapsed && item.id === 'daily-reporting' && todayStatus === 'PENDING' && (
+                        {isSidebarCollapsed && item.id === 'daily-reporting' && todayStatus === 'Not Punched' && (
                           <span className="absolute -top-1 -right-1 flex h-2 w-2">
                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
                             <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
@@ -421,16 +437,20 @@ export function ColdCallerDashboard({
                       {!isSidebarCollapsed && item.id === 'daily-reporting' && (
                         <span
                           className={`ml-auto shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded-full uppercase tracking-wider ${
-                            todayStatus === 'PRESENT'
+                            todayStatus === 'Full Day'
                               ? isActive ? 'bg-white text-emerald-800' : 'bg-emerald-100 text-emerald-800'
-                              : todayStatus === 'HALF_DAY'
-                              ? isActive ? 'bg-white text-amber-900' : 'bg-amber-100 text-amber-900'
-                              : todayStatus === 'IN_PROGRESS'
+                              : todayStatus === 'Late' || todayStatus === 'Half Day' || todayStatus === 'Working'
                               ? isActive ? 'bg-white text-amber-900' : 'bg-amber-100 text-amber-900'
                               : isActive ? 'bg-white text-rose-800' : 'bg-rose-100 text-rose-800'
                           }`}
                         >
-                          {todayStatus === 'PRESENT' ? '✓' : todayStatus === 'HALF_DAY' ? '½' : todayStatus === 'IN_PROGRESS' ? '●' : '!'}
+                          {todayStatus === 'Full Day'
+                            ? '✓'
+                            : todayStatus === 'Half Day'
+                            ? '½'
+                            : todayStatus === 'Working' || todayStatus === 'Late'
+                            ? '●'
+                            : '!'}
                         </span>
                       )}
                     </div>
@@ -537,30 +557,16 @@ export function ColdCallerDashboard({
               className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition shadow-2xs cursor-pointer ${
                 activeTab === 'daily-reporting'
                   ? 'bg-amber-600 border-amber-600 text-white shadow-amber-600/30'
-                  : todayStatus === 'PRESENT'
+                  : todayStatus === 'Full Day'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                  : todayStatus === 'HALF_DAY'
-                  ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
-                  : todayStatus === 'IN_PROGRESS'
+                  : todayStatus === 'Late' || todayStatus === 'Half Day' || todayStatus === 'Working'
                   ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
                   : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
               }`}
             >
               <ClipboardCheck className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Daily Reporting:</span>
-              <span>
-                {todayStatus === 'PRESENT'
-                  ? 'Reported (Present)'
-                  : todayStatus === 'HALF_DAY'
-                  ? 'Half Day'
-                  : todayStatus === 'LEAVE'
-                  ? 'Leave'
-                  : todayStatus === 'HOLIDAY'
-                  ? 'Holiday'
-                  : todayStatus === 'IN_PROGRESS'
-                  ? 'Shift Active'
-                  : 'Not Submitted'}
-              </span>
+              <span>{todayStatus}</span>
             </button>
           </div>
         </header>
@@ -569,17 +575,21 @@ export function ColdCallerDashboard({
         <div className="p-3.5 sm:p-5 max-w-[1720px] w-full">
           {activeTab === 'daily-reporting' ? (
             <DailyReportingView
-              branch="all"
-              currentTelecallerId={memberId || ''}
-              currentTelecallerName={memberName || ''}
+              memberId={activeMemberId}
+              memberName={profile.name || memberName || 'Staff Member'}
+              memberRole={profile.role}
+              apiBasePath="/api/gentle-hair-wigs"
+              startDate="2026-12-09"
+              defaultRoleLabel="Cold Caller"
               onReportUpdated={checkStatus}
+              onStatusChange={setTodayStatus}
             />
           ) : (
             <CrmView
               branch="all"
-              telecallerId={memberId}
-              telecallerName={memberName}
-              telecallerEmail={memberEmail}
+              telecallerId={activeMemberId || undefined}
+              telecallerName={profile.name || memberName}
+              telecallerEmail={profile.email || memberEmail}
               initialViewMode={activeTab === 'annual' ? 'month-selector' : 'month-sheet'}
               initialStatusFilter={
                 activeTab === 'follow-up'

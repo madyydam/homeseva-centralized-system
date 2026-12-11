@@ -105,7 +105,7 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
   };
 
   const handleShareBooking = (b: Booking) => {
-    const phone = b.customer_phone.replace(/\D/g, '');
+    const phone = (b.customer_phone || '').replace(/\D/g, '');
     const cleanPhone = phone.length === 10 ? `91${phone}` : phone;
     const text = encodeURIComponent(
       `Hello ${b.customer_name},\n\nYour crockery rental booking *#${b.booking_number}* is confirmed with *${profile.name}*:\n` +
@@ -214,8 +214,11 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                       <span>Venue: <strong className="text-foreground">{b.venue_name}</strong></span>
                       <span>Delivery: <strong className="text-foreground">{b.delivery_date}</strong></span>
+                      <span>Event: <strong className="text-foreground">{b.event_date}</strong></span>
                       <span>Return: <strong className="text-foreground">{b.expected_return_date}</strong></span>
-                      <span>Phone: <strong>{b.customer_phone}</strong></span>
+                      {b.customer_phone && (
+                        <span>Phone: <strong>{b.customer_phone}</strong></span>
+                      )}
                     </div>
 
                     {/* Items chips preview */}
@@ -348,15 +351,16 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
               {/* Event & Customer info */}
               <div className="grid grid-cols-2 gap-4 rounded-xl bg-muted/20 border border-border p-4">
                 <div>
-                  <span className="text-[10px] text-muted-foreground uppercase font-bold">Customer</span>
+                  <span className="text-[10px] text-muted-foreground uppercase font-bold">Customer (Billing)</span>
                   <p className="font-bold text-foreground text-sm mt-0.5">{detailBooking.customer_name}</p>
-                  <p className="text-muted-foreground mt-0.5">Phone: {detailBooking.customer_phone}</p>
-                  <p className="text-muted-foreground text-[11px]">{detailBooking.customer_address}</p>
+                  <p className="text-muted-foreground mt-0.5">Phone: {detailBooking.customer_phone || 'Not provided'}</p>
+                  <p className="text-muted-foreground text-[11px]">{detailBooking.customer_address || 'No billing address'}</p>
                 </div>
                 <div>
-                  <span className="text-[10px] text-muted-foreground uppercase font-bold">Event & Venue</span>
+                  <span className="text-[10px] text-muted-foreground uppercase font-bold">Event &amp; Shipping Venue</span>
                   <p className="font-bold text-foreground mt-0.5">{detailBooking.event_type} on {detailBooking.event_date}</p>
                   <p className="text-muted-foreground mt-0.5">Venue: {detailBooking.venue_name}</p>
+                  <p className="text-muted-foreground text-[11px]">Shipping: {detailBooking.venue_address || 'Same as billing'}</p>
                   <p className="text-muted-foreground text-[11px]">Contact: {detailBooking.contact_person || 'Self'}</p>
                 </div>
               </div>
@@ -380,7 +384,14 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
                   <tbody className="divide-y divide-border text-xs font-medium">
                     {detailBooking.items.map((i) => (
                       <tr key={i.id}>
-                        <td className="p-2.5 font-semibold text-foreground">{i.item_name}</td>
+                        <td className="p-2.5 font-semibold text-foreground">
+                          {i.item_name}
+                          {(i.is_custom || i.item_id?.startsWith('custom-')) && (
+                            <span className="ml-1.5 rounded bg-indigo-500/10 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 uppercase">
+                              Custom
+                            </span>
+                          )}
+                        </td>
                         <td className="p-2.5 text-center text-muted-foreground font-mono">{i.pack_size}</td>
                         <td className="p-2.5 text-center font-mono font-bold">{i.quantity}</td>
                         <td className="p-2.5 text-center font-mono text-blue-600 font-bold">{i.dispatched_quantity || 0}</td>

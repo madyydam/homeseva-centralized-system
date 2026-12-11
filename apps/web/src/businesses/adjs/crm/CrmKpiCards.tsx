@@ -1,15 +1,14 @@
 'use client';
 
+import { memo } from 'react';
 import {
   Users,
   CheckCircle2,
   ThumbsUp,
-  FileText,
   Clock,
   PhoneOff,
   UserX,
 } from 'lucide-react';
-import { PrintboothLeadItem } from '../types';
 import { normalizeStatus } from './crmUtils';
 
 export interface MonthKpiStats {
@@ -27,7 +26,7 @@ interface CrmKpiCardsProps {
   onFilterChange: (status: string) => void;
 }
 
-export function CrmKpiCards({
+export const CrmKpiCards = memo(function CrmKpiCards({
   stats,
   currentFilter,
   onFilterChange,
@@ -129,5 +128,5 @@ export function CrmKpiCards({
       })}
     </div>
   );
-}
+});
 

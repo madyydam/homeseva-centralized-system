@@ -79,11 +79,30 @@ export const getStatusBadgeClass = (status: CrmLeadStatusType | string) => {
   }
 };
 
+const parseExcelSerialParts = (trimmed: string): { year: string; month: string; day: string } | null => {
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 20000 || num > 80000) return null;
+  const utc = new Date(Date.UTC(1899, 11, 30) + Math.floor(num) * 86400000);
+  const year = utc.getUTCFullYear();
+  if (year < 1900 || year > 2100) return null;
+  return {
+    year: String(year),
+    month: String(utc.getUTCMonth() + 1).padStart(2, '0'),
+    day: String(utc.getUTCDate()).padStart(2, '0'),
+  };
+};
+
 // Helper to format any date string into date/month/year (DD/MM/YYYY)
 export const formatDateToDMY = (dateStr?: string | null): string => {
   if (!dateStr) return '';
   const trimmed = String(dateStr).trim();
   if (!trimmed) return '';
+
+  const serialParts = parseExcelSerialParts(trimmed);
+  if (serialParts) {
+    return `${serialParts.day}/${serialParts.month}/${serialParts.year}`;
+  }
 
   // Ultra-fast path: If ISO format YYYY-MM-DD (e.g. 2026-10-30)
   if (trimmed.length === 10 && trimmed[4] === '-' && trimmed[7] === '-') {
@@ -113,15 +132,17 @@ export const formatDateToDMY = (dateStr?: string | null): string => {
     return `${day}/${month}/${year}`;
   }
 
-  try {
-    const d = new Date(trimmed);
-    if (!isNaN(d.getTime())) {
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = String(d.getMonth() + 1).padStart(2, '0');
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    try {
+      const d = new Date(trimmed);
       const year = d.getFullYear();
-      return `${day}/${month}/${year}`;
-    }
-  } catch {}
+      if (!isNaN(d.getTime()) && year >= 1900 && year <= 2100) {
+        const day = String(d.getDate()).padStart(2, '0');
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        return `${day}/${month}/${year}`;
+      }
+    } catch {}
+  }
 
   return trimmed;
 };
@@ -198,20 +219,18 @@ export const normalizeDateToYMD = (dateStr?: string | null): string => {
   }
 
   // Handle Excel serial date numbers (e.g. 46325)
-  const num = Number(trimmed);
-  if (!isNaN(num) && num > 30000 && num < 60000) {
-    const excelEpoch = new Date(1899, 11, 30);
-    const d = new Date(excelEpoch.getTime() + num * 86400000);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+  const serialParts = parseExcelSerialParts(trimmed);
+  if (serialParts) {
+    return `${serialParts.year}-${serialParts.month}-${serialParts.day}`;
+  }
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    return '';
   }
 
   try {
     const d = new Date(trimmed);
-    if (!isNaN(d.getTime())) {
-      const year = d.getFullYear();
+    const year = d.getFullYear();
+    if (!isNaN(d.getTime()) && year >= 1900 && year <= 2100) {
       const month = String(d.getMonth() + 1).padStart(2, '0');
       const day = String(d.getDate()).padStart(2, '0');
       return `${year}-${month}-${day}`;

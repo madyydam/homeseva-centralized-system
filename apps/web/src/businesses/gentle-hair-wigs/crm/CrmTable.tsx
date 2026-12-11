@@ -8,7 +8,7 @@ import {
   Clock,
   MessageSquare,
   CheckCircle2,
-  Edit3,
+  Pencil,
   Trash2,
   FileSpreadsheet,
   Plus,
@@ -277,13 +277,13 @@ export const CrmTable = memo(function CrmTable({
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-black uppercase tracking-wider text-[10px]">
-                <th className="py-2.5 px-3 w-12 text-center">#</th>
-                <th className="py-2.5 px-3 min-w-[190px]">Name</th>
-                <th className="py-2.5 px-3 min-w-[160px]">Phone Number</th>
-                <th className="py-2.5 px-3 min-w-[150px]">Status</th>
-                <th className="py-2.5 px-3 min-w-[110px]">Calls</th>
-                <th className="py-2.5 px-3 min-w-[240px]">Notes</th>
-                <th className="py-2.5 px-3 w-16 text-center">Delete</th>
+                <th className="py-3 px-3.5 w-12 text-center">#</th>
+                <th className="py-3 px-3.5 min-w-[190px]">Name</th>
+                <th className="py-3 px-3.5 min-w-[160px]">Phone Number</th>
+                <th className="py-3 px-3.5 min-w-[150px]">Status</th>
+                <th className="py-3 px-3.5 min-w-[110px]">Calls</th>
+                <th className="py-3 px-3.5 min-w-[260px]">Notes</th>
+                <th className="py-3 px-3.5 w-24 text-center">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -302,12 +302,12 @@ export const CrmTable = memo(function CrmTable({
                         }`}
                       >
                         {/* 1. SERIAL NUMBER */}
-                        <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">
+                        <td className="py-4 px-3.5 text-center font-mono font-bold text-slate-400">
                           {index + 1}
                         </td>
 
                         {/* 2. NAME */}
-                        <td className="py-2.5 px-3">
+                        <td className="py-4 px-3.5">
                           <div className="flex items-center space-x-1.5">
                             <span className="font-black text-slate-900 text-xs">
                               {lead.clientName?.trim() || "Don't know"}
@@ -323,7 +323,7 @@ export const CrmTable = memo(function CrmTable({
                           </div>
 
                           {/* Converted Studio Branch & Follow-up Badges */}
-                          <div className="mt-1 flex items-center space-x-1.5 flex-wrap gap-1">
+                          <div className="mt-1.5 flex items-center space-x-1.5 flex-wrap gap-1">
                             {/* Studio ONLY shown when lead is Converted */}
                             {isConverted && (lead.studioName || lead.studioSlug) && (
                               <span className="inline-flex items-center space-x-1 text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-purple-100 text-purple-900 border border-purple-200">
@@ -343,7 +343,7 @@ export const CrmTable = memo(function CrmTable({
                         </td>
 
                         {/* 3. PHONE NUMBER */}
-                        <td className="py-2.5 px-3">
+                        <td className="py-4 px-3.5">
                           <div className="flex items-center space-x-2">
                             <a
                               href={`tel:${lead.phone.replace(/[^0-9+]/g, '')}`}
@@ -367,7 +367,7 @@ export const CrmTable = memo(function CrmTable({
                         </td>
 
                         {/* 4. STATUS (Interactive Dropdown) */}
-                        <td className="py-2.5 px-3">
+                        <td className="py-4 px-3.5">
                           <select
                             value={lead.status}
                             onChange={(e) =>
@@ -387,7 +387,7 @@ export const CrmTable = memo(function CrmTable({
                         </td>
 
                         {/* 5. CALLS */}
-                        <td className="py-2.5 px-3">
+                        <td className="py-4 px-3.5">
                           {isConverted ? (
                             <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-100 text-purple-800 border border-purple-200">
                               <CheckCircle2 className="h-3 w-3 text-purple-600" />
@@ -412,58 +412,50 @@ export const CrmTable = memo(function CrmTable({
                         </td>
 
                         {/* 6. NOTES */}
-                        <td className="py-2.5 px-3">
-                          <div className="flex flex-col space-y-0.5">
-                            {lead.status === 'Follow-up' && lead.nextFollowUpDate && (
-                              <div className="flex items-center space-x-1 text-[10px] font-black text-blue-700">
-                                <Calendar className="h-2.5 w-2.5 text-blue-600" />
-                                <span>Due: {formatDateToDMY(lead.nextFollowUpDate)}</span>
-                              </div>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenNotes(lead)}
-                              className={`inline-flex items-center space-x-1 text-[11px] font-bold px-2 py-0.5 rounded transition w-fit cursor-pointer ${
-                                isConverted
-                                  ? 'text-purple-800 bg-purple-50 hover:bg-purple-100 border border-purple-200'
-                                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/80'
-                              }`}
-                            >
-                              <Edit3
-                                className={`h-3 w-3 ${
-                                  isConverted ? 'text-purple-600' : 'text-amber-600'
-                                }`}
-                              />
-                              <span>{noteCount}/5 Notes</span>
-                              <span
-                                className={`text-[10px] font-normal ${
-                                  isConverted ? 'text-purple-600' : 'text-amber-600'
-                                }`}
-                              >
-                                (Click to edit)
-                              </span>
-                            </button>
-
+                        <td className="py-4 px-3.5">
+                          <div
+                            onClick={() => handleOpenNotes(lead)}
+                            title={latestNote || 'Click to add note'}
+                            className="min-w-[240px] max-w-[340px] cursor-pointer"
+                          >
                             {latestNote ? (
-                              <p className="text-[10px] text-slate-500 italic truncate max-w-xs">
-                                &ldquo;{latestNote}&rdquo;
+                              <p className="text-[13px] leading-snug font-bold text-slate-900 break-words line-clamp-2">
+                                {latestNote}
                               </p>
                             ) : (
-                              <p className="text-[10px] text-slate-400 italic">No notes added</p>
+                              <p className="text-[11px] text-slate-400 italic">No notes added</p>
                             )}
                           </div>
                         </td>
 
-                        {/* 7. DELETE */}
-                        <td className="py-2.5 px-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteLead(lead.id, lead.clientName?.trim() || "Don't know")}
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title="Delete Lead"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        {/* 7. ACTIONS (Notes Count + Pencil & Delete) */}
+                        <td className="py-4 px-3.5 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center justify-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenNotes(lead)}
+                              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                                isConverted
+                                  ? 'text-purple-700 hover:bg-purple-100/70'
+                                  : 'text-slate-600 hover:text-amber-700 hover:bg-slate-100'
+                              }`}
+                              title={noteCount > 0 ? `Edit notes (${noteCount}/5)` : 'Add note'}
+                              aria-label={`Edit notes (${noteCount}/5)`}
+                            >
+                              <span className="font-mono">{noteCount}/5</span>
+                              <Pencil className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLead(lead.id, lead.clientName?.trim() || "Don't know")}
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Lead"
+                              aria-label="Delete Lead"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     </Fragment>
@@ -499,7 +491,8 @@ export const CrmTable = memo(function CrmTable({
                         <button
                           type="button"
                           onClick={() => {
-                            setNewLeadDate(`${selectedYear}-${selectedMonth}-15`);
+                            const d = new Date();
+                            setNewLeadDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
                             setShowAddLeadModal(true);
                           }}
                           className="inline-flex items-center space-x-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs px-3 py-1 transition shadow-2xs cursor-pointer"

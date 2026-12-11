@@ -31,6 +31,7 @@ export interface PrintboothLeadItem {
   phone: string; // Unique primary phone number
   shopName?: string | undefined; // Business / Store name (e.g. Apex Xerox Corner)
   locationCategory?: LocationCategoryType | string | undefined;
+  city?: string | undefined; // Lead location / city
   status: PrintboothLeadStatusType;
   callCount: number; // 0 to 5 calls
   notesList: [string, string, string, string, string]; // 5 distinct notes

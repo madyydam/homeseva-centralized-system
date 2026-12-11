@@ -28,10 +28,19 @@ export interface Customer {
   phone: string;
   alt_phone?: string | undefined;
   address: string;
+  shipping_address?: string | undefined;
   gstin?: string | undefined;
   tag: 'regular' | 'caterer' | 'blacklisted' | 'vip';
   notes?: string | undefined;
   created_at: string;
+}
+
+export interface CustomerItemRate {
+  id: string;
+  customer_id: string;
+  item_id: string;
+  rate: number;
+  updated_at: string;
 }
 
 export type BookingStatus =
@@ -59,6 +68,7 @@ export interface BookingItem {
   rent_basis: RentBasis;
   replacement_cost_snapshot: number;
   damage_grade?: 'broken' | 'chipped' | 'none' | undefined;
+  is_custom?: boolean | undefined;
 }
 
 export interface Booking {

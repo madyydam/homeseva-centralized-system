@@ -210,6 +210,51 @@ CREATE TABLE IF NOT EXISTS public.telecaller_daily_reports (
   UNIQUE(business_id, telecaller_id, report_date)
 );
 
+CREATE TABLE IF NOT EXISTS public.gentle_daily_reports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id TEXT NOT NULL,
+  member_name TEXT NOT NULL,
+  report_date DATE NOT NULL,
+  punch_in TEXT,
+  punch_out TEXT,
+  calls_made INT NOT NULL DEFAULT 0,
+  machines_sold INT NOT NULL DEFAULT 0,
+  notes TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT gentle_daily_reports_member_date_unique UNIQUE (member_id, report_date)
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_leave_applications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'gentle-hair-wigs',
+  member_id TEXT NOT NULL,
+  member_name TEXT NOT NULL,
+  member_role TEXT NOT NULL DEFAULT 'Cold Caller',
+  leave_date DATE NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending',
+  reviewed_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT gentle_leave_member_date_unique UNIQUE (member_id, leave_date)
+);
+
+CREATE TABLE IF NOT EXISTS public.crm_lead_daily_activities (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_slug TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  lead_id TEXT NOT NULL,
+  activity_date DATE NOT NULL,
+  is_new_lead BOOLEAN NOT NULL DEFAULT false,
+  has_call_touch BOOLEAN NOT NULL DEFAULT false,
+  actions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status_at_time TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT crm_lead_daily_activity_unique UNIQUE (business_slug, member_id, lead_id, activity_date)
+);
+
 -- 5. INDEXES
 CREATE INDEX IF NOT EXISTS idx_gentle_crm_leads_caller ON public.gentle_crm_leads(telecaller_id);
 CREATE INDEX IF NOT EXISTS idx_gentle_crm_leads_biz ON public.gentle_crm_leads(business_id);
@@ -218,3 +263,7 @@ CREATE INDEX IF NOT EXISTS idx_gentle_leads_biz ON public.gentle_leads(business_
 CREATE INDEX IF NOT EXISTS idx_gentle_orders_biz ON public.gentle_orders(business_id);
 CREATE INDEX IF NOT EXISTS idx_gentle_invoices_biz ON public.gentle_invoices(business_id);
 CREATE INDEX IF NOT EXISTS idx_telecaller_reports_biz_date ON public.telecaller_daily_reports(business_id, report_date);
+CREATE INDEX IF NOT EXISTS idx_gentle_reports_member_date ON public.gentle_daily_reports(member_id, report_date);
+CREATE INDEX IF NOT EXISTS idx_gentle_leave_member_date ON public.gentle_leave_applications(member_id, leave_date);
+CREATE INDEX IF NOT EXISTS idx_gentle_leave_biz_created ON public.gentle_leave_applications(business_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_crm_lead_daily_activities_lookup ON public.crm_lead_daily_activities(business_slug, member_id, activity_date);

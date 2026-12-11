@@ -85,11 +85,11 @@ export async function GET(req: NextRequest) {
         (business.slug === 'adjs' || business.slug === 'printbooth') ? prisma.printboothLead.findMany({ where: { businessId: business.id } }).catch(() => []) : [],
         (business.slug === 'adjs' || business.slug === 'printbooth') ? (prisma as any).printboothMachineOrder?.findMany({ where: { businessId: business.id } }).catch(() => []) : [],
         (business.slug === 'adjs' || business.slug === 'printbooth') ? (prisma as any).printboothSupportTicket?.findMany({ where: { businessId: business.id } }).catch(() => []) : [],
-        business.slug === 'crockery-rental' ? prisma.crockeryItem.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', business.id] } } }).catch(() => []) : [],
-        business.slug === 'crockery-rental' ? prisma.crockeryCustomer.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', business.id] } } }).catch(() => []) : [],
-        business.slug === 'crockery-rental' ? prisma.crockeryBooking.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', business.id] } }, include: { items: true } }).catch(() => []) : [],
-        business.slug === 'crockery-rental' ? prisma.crockeryInvoice.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', business.id] } }, include: { lines: true } }).catch(() => []) : [],
-        business.slug === 'crockery-rental' ? prisma.crockeryPayment.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', business.id] } } }).catch(() => []) : [],
+        (business.slug === 'crockery-rental' || business.slug === 'horeca-essentials') ? prisma.crockeryItem.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', '2', business.id] } } }).catch(() => []) : [],
+        (business.slug === 'crockery-rental' || business.slug === 'horeca-essentials') ? prisma.crockeryCustomer.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', '2', business.id] } } }).catch(() => []) : [],
+        (business.slug === 'crockery-rental' || business.slug === 'horeca-essentials') ? prisma.crockeryBooking.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', '2', business.id] } }, include: { items: true } }).catch(() => []) : [],
+        (business.slug === 'crockery-rental' || business.slug === 'horeca-essentials') ? prisma.crockeryInvoice.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', '2', business.id] } }, include: { lines: true } }).catch(() => []) : [],
+        (business.slug === 'crockery-rental' || business.slug === 'horeca-essentials') ? prisma.crockeryPayment.findMany({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials', '2', business.id] } } }).catch(() => []) : [],
       ]);
 
       const sanitizedRoles = (roles || []).map((r: any) => ({
@@ -169,11 +169,12 @@ export async function GET(req: NextRequest) {
               },
             }).catch(() => 0);
             recordCount += count;
-          } else if (b.slug === 'crockery-rental') {
+          } else if (b.slug === 'crockery-rental' || b.slug === 'horeca-essentials') {
+            const bizIds = ['crockery-rental', 'horeca-essentials', '2', b.id];
             const [itemCount, bookingCount, invoiceCount] = await Promise.all([
-              prisma.crockeryItem.count({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials'] } } }).catch(() => 0),
-              prisma.crockeryBooking.count({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials'] } } }).catch(() => 0),
-              prisma.crockeryInvoice.count({ where: { businessId: { in: ['crockery-rental', 'horeca-essentials'] } } }).catch(() => 0),
+              prisma.crockeryItem.count({ where: { businessId: { in: bizIds } } }).catch(() => 0),
+              prisma.crockeryBooking.count({ where: { businessId: { in: bizIds } } }).catch(() => 0),
+              prisma.crockeryInvoice.count({ where: { businessId: { in: bizIds } } }).catch(() => 0),
             ]);
             recordCount += itemCount + bookingCount + invoiceCount;
           }

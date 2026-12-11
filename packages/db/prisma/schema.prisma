@@ -178,6 +178,80 @@ model PrintboothDailyReport {
   @@map("printbooth_daily_reports")
 }
 
+model PrintboothLeaveApplication {
+  id         String   @id @default(uuid())
+  businessId String   @default("adjs") @map("business_id")
+  memberId   String   @map("member_id")
+  memberName String   @map("member_name")
+  memberRole String   @default("Coldcaller") @map("member_role")
+  leaveDate  DateTime @db.Date @map("leave_date")
+  reason     String
+  status     String   @default("Pending")
+  reviewedBy String?  @map("reviewed_by")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([memberId, leaveDate])
+  @@index([memberId, leaveDate])
+  @@index([businessId, createdAt])
+  @@map("printbooth_leave_applications")
+}
+
+model GentleDailyReport {
+  id           String   @id @default(uuid())
+  memberId     String   @map("member_id")
+  memberName   String   @map("member_name")
+  reportDate   DateTime @db.Date @map("report_date")
+  punchIn      String?  @map("punch_in")
+  punchOut     String?  @map("punch_out")
+  callsMade    Int      @default(0) @map("calls_made")
+  machinesSold Int      @default(0) @map("machines_sold")
+  notes        String?  @default("")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([memberId, reportDate])
+  @@index([memberId, reportDate])
+  @@map("gentle_daily_reports")
+}
+
+model GentleLeaveApplication {
+  id         String   @id @default(uuid())
+  businessId String   @default("gentle-hair-wigs") @map("business_id")
+  memberId   String   @map("member_id")
+  memberName String   @map("member_name")
+  memberRole String   @default("Cold Caller") @map("member_role")
+  leaveDate  DateTime @db.Date @map("leave_date")
+  reason     String
+  status     String   @default("Pending")
+  reviewedBy String?  @map("reviewed_by")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([memberId, leaveDate])
+  @@index([memberId, leaveDate])
+  @@index([businessId, createdAt])
+  @@map("gentle_leave_applications")
+}
+
+model CrmLeadDailyActivity {
+  id           String   @id @default(uuid())
+  businessSlug String   @map("business_slug")
+  memberId     String   @map("member_id")
+  leadId       String   @map("lead_id")
+  activityDate DateTime @db.Date @map("activity_date")
+  isNewLead    Boolean  @default(false) @map("is_new_lead")
+  hasCallTouch Boolean  @default(false) @map("has_call_touch")
+  actions      Json     @default("[]")
+  statusAtTime String?  @map("status_at_time")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([businessSlug, memberId, leadId, activityDate])
+  @@index([businessSlug, memberId, activityDate])
+  @@map("crm_lead_daily_activities")
+}
+
 // ─── Users & Auth ────────────────────────────────────────────────────────────
 
 model User {
@@ -865,6 +939,7 @@ model CrockeryItem {
 
   bookingItems       CrockeryBookingItem[]
   stockMovements     CrockeryStockMovement[]
+  customerRates      CrockeryCustomerRate[]
 
   @@index([businessId])
   @@index([category])
@@ -872,23 +947,42 @@ model CrockeryItem {
 }
 
 model CrockeryCustomer {
-  id         String   @id @default(uuid())
-  businessId String   @default("horeca-essentials") @map("business_id")
-  name       String
-  phone      String
-  altPhone   String?  @map("alt_phone")
-  address    String
-  gstin      String?
+  id              String   @id @default(uuid())
+  businessId      String   @default("horeca-essentials") @map("business_id")
+  name            String
+  phone           String
+  altPhone        String?  @map("alt_phone")
+  address         String
+  shippingAddress String?  @map("shipping_address")
+  gstin           String?
   tag        String   @default("regular") // 'regular' | 'caterer' | 'blacklisted' | 'vip'
   notes      String?
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
 
-  bookings   CrockeryBooking[]
+  bookings      CrockeryBooking[]
+  customerRates CrockeryCustomerRate[]
 
   @@index([businessId])
   @@index([phone])
   @@map("crockery_customers")
+}
+
+model CrockeryCustomerRate {
+  id         String   @id @default(uuid())
+  businessId String   @default("horeca-essentials") @map("business_id")
+  customerId String   @map("customer_id")
+  customer   CrockeryCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  itemId     String   @map("item_id")
+  item       CrockeryItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  rate       Decimal  @default(0) @db.Decimal(12, 2)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([customerId, itemId], name: "customerItemRateUnique")
+  @@index([businessId])
+  @@index([customerId])
+  @@map("crockery_customer_rates")
 }
 
 model CrockeryBooking {
@@ -940,8 +1034,8 @@ model CrockeryBookingItem {
   businessId               String   @default("horeca-essentials") @map("business_id")
   bookingId                String   @map("booking_id")
   booking                  CrockeryBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  itemId                   String   @map("item_id")
-  item                     CrockeryItem? @relation(fields: [itemId], references: [id])
+  itemId                   String?  @map("item_id")
+  item                     CrockeryItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
   itemName                 String   @map("item_name")
   category                 String   @default("plates")
   packSize                 Int      @default(1) @map("pack_size")
@@ -964,7 +1058,7 @@ model CrockeryStockMovement {
   id            String   @id @default(uuid())
   businessId    String   @default("horeca-essentials") @map("business_id")
   itemId        String   @map("item_id")
-  item          CrockeryItem? @relation(fields: [itemId], references: [id])
+  item          CrockeryItem? @relation(fields: [itemId], references: [id], onDelete: Cascade)
   itemName      String   @map("item_name")
   type          String   // 'OPENING' | 'PURCHASE' | 'DISPATCH' | 'RETURN_GOOD' | 'RETURN_BROKEN' | 'RETURN_MISSING' | 'WASH_DONE' | 'ADJUSTMENT' | 'AUDIT_CORRECTION' | 'REVERSAL'
   quantity      Int
@@ -987,8 +1081,8 @@ model CrockeryInvoice {
   firm            String   @default("someshwar")
   invoiceNumber   String   @unique @map("invoice_number")
   financialYear   String   @default("2026-27") @map("financial_year")
-  bookingId       String   @map("booking_id")
-  booking         CrockeryBooking? @relation(fields: [bookingId], references: [id])
+  bookingId       String?  @map("booking_id")
+  booking         CrockeryBooking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
   bookingNumber   String   @map("booking_number")
   customerName    String   @map("customer_name")
   customerPhone   String   @map("customer_phone")
@@ -1049,8 +1143,8 @@ model CrockeryInvoiceLine {
 model CrockeryPayment {
   id            String   @id @default(uuid())
   businessId    String   @default("horeca-essentials") @map("business_id")
-  bookingId     String   @map("booking_id")
-  booking       CrockeryBooking? @relation(fields: [bookingId], references: [id])
+  bookingId     String?  @map("booking_id")
+  booking       CrockeryBooking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
   bookingNumber String   @map("booking_number")
   customerId    String?  @map("customer_id")
   customerName  String   @map("customer_name")

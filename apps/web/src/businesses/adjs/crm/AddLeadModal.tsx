@@ -22,6 +22,7 @@ import {
   LOCATION_CATEGORIES,
   KIOSK_MODELS,
   formatDateToDMY,
+  normalizeDateToYMD,
   findDuplicateLead,
 } from './crmUtils';
 
@@ -32,44 +33,58 @@ interface AddLeadModalProps {
   selectedYear: string;
   defaultDate: string; // YYYY-MM-DD
   existingLeads: PrintboothLeadItem[];
+  editingLead?: PrintboothLeadItem | null;
   onSave: (lead: Omit<PrintboothLeadItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  onUpdate?: (leadId: string, updates: Partial<PrintboothLeadItem>) => void;
 }
 
 export function AddLeadModal({
   isOpen,
   onClose,
-  selectedMonthName,
-  selectedYear,
+  selectedMonthName: _selectedMonthName,
+  selectedYear: _selectedYear,
   defaultDate,
   existingLeads,
+  editingLead,
   onSave,
+  onUpdate,
 }: AddLeadModalProps) {
   const formId = useId();
+  const isEditing = Boolean(editingLead);
 
-  const [clientName, setClientName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [shopName, setShopName] = useState('');
-  const [locationCategory, setLocationCategory] = useState<LocationCategoryType>('Stationery & Xerox');
-  const [status, setStatus] = useState<PrintboothLeadStatusType>('Interested');
-  const [callCount, setCallCount] = useState<number>(1);
-  const [leadDate, setLeadDate] = useState<string>(defaultDate);
+  const [clientName, setClientName] = useState(
+    editingLead?.clientName && editingLead.clientName !== "Don't know" ? editingLead.clientName : ''
+  );
+  const [phone, setPhone] = useState(editingLead?.phone || '');
+  const [shopName, setShopName] = useState(editingLead?.shopName || '');
+  const [city, setCity] = useState(editingLead?.city || '');
+  const [locationCategory, setLocationCategory] = useState<LocationCategoryType>(
+    (editingLead?.locationCategory as LocationCategoryType) || 'Stationery & Xerox'
+  );
+  const [status, setStatus] = useState<PrintboothLeadStatusType>(editingLead?.status || 'Interested');
+  const [callCount, setCallCount] = useState<number>(editingLead?.callCount ?? 1);
+  const [leadDate, setLeadDate] = useState<string>(
+    (editingLead?.leadDate ? normalizeDateToYMD(editingLead.leadDate) : '') || defaultDate
+  );
 
   // Converted Fields (ONLY relevant when status is 'Converted')
-  const [kioskModel, setKioskModel] = useState<KioskModelType>('PRINTBOOTH™ Compact (Standard)');
-  const [installationCity, setInstallationCity] = useState('');
-  const [unitsOrdered, setUnitsOrdered] = useState<number>(1);
+  const [kioskModel, setKioskModel] = useState<KioskModelType>(
+    (editingLead?.kioskModel as KioskModelType) || 'PRINTBOOTH™ Compact (Standard)'
+  );
+  const [installationCity, setInstallationCity] = useState(editingLead?.installationCity || '');
+  const [unitsOrdered, setUnitsOrdered] = useState<number>(editingLead?.unitsOrdered ?? 1);
 
   // Up to 5 notes
-  const [note1, setNote1] = useState('');
-  const [note2, setNote2] = useState('');
-  const [note3, setNote3] = useState('');
-  const [note4, setNote4] = useState('');
-  const [note5, setNote5] = useState('');
+  const [note1, setNote1] = useState(editingLead?.notesList?.[0] || '');
+  const [note2, setNote2] = useState(editingLead?.notesList?.[1] || '');
+  const [note3, setNote3] = useState(editingLead?.notesList?.[2] || '');
+  const [note4, setNote4] = useState(editingLead?.notesList?.[3] || '');
+  const [note5, setNote5] = useState(editingLead?.notesList?.[4] || '');
 
-  // Live duplicate detection
+  // Live duplicate detection (ignoring the lead currently being edited)
   const duplicateLead = useMemo(() => {
-    return findDuplicateLead(phone, existingLeads);
-  }, [phone, existingLeads]);
+    return findDuplicateLead(phone, existingLeads, editingLead?.id);
+  }, [phone, existingLeads, editingLead?.id]);
 
   if (!isOpen) return null;
 
@@ -88,11 +103,11 @@ export function AddLeadModal({
     ];
 
     const isConverted = status === 'Converted';
-
-    onSave({
+    const payload = {
       clientName: trimmedName,
       phone: phone.trim(),
       shopName: shopName.trim() || undefined,
+      city: city.trim() || (isEditing ? '' : undefined),
       locationCategory,
       status,
       callCount,
@@ -101,7 +116,13 @@ export function AddLeadModal({
       kioskModel: isConverted ? kioskModel : undefined,
       installationCity: isConverted ? installationCity.trim() || undefined : undefined,
       unitsOrdered: isConverted ? unitsOrdered || 1 : undefined,
-    });
+    };
+
+    if (isEditing && editingLead && onUpdate) {
+      onUpdate(editingLead.id, payload);
+    } else {
+      onSave(payload);
+    }
 
     onClose();
   };
@@ -111,14 +132,9 @@ export function AddLeadModal({
       <div className="relative w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden text-slate-900 max-h-[92vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-gradient-to-r from-blue-50/70 to-slate-50">
-          <div>
-            <h2 className="text-base font-black text-slate-900 tracking-tight flex items-center gap-2">
-              <span>+ Add New Kiosk Lead in {selectedMonthName} {selectedYear}</span>
-            </h2>
-            <p className="text-xs text-slate-500 font-medium mt-0.5">
-              Record merchant inquiry directly into the centralized PRINTBOOTH™ sheet
-            </p>
-          </div>
+          <h2 className="text-base font-black text-slate-900 tracking-tight">
+            {isEditing ? 'Edit Lead Details' : 'Add New Lead'}
+          </h2>
           <button
             onClick={onClose}
             type="button"
@@ -237,6 +253,7 @@ export function AddLeadModal({
                 onChange={(e) => setStatus(e.target.value as PrintboothLeadStatusType)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
               >
+                <option value="Not Selected">Not Selected</option>
                 <option value="Interested">Interested</option>
                 <option value="Follow-up">Follow-up</option>
                 <option value="Negotiation">Negotiation</option>
@@ -309,23 +326,39 @@ export function AddLeadModal({
             </div>
           )}
 
-          {/* Row 4: Lead Date */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor={`${formId}-date`} className="block font-bold text-slate-700 uppercase tracking-wider text-[10.5px]">
-                Lead Date
-              </label>
-              <span className="text-[10px] text-slate-500 font-mono">
-                ({formatDateToDMY(leadDate)})
-              </span>
+          {/* Row 4: Lead Date & Location / City */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor={`${formId}-date`} className="block font-bold text-slate-700 uppercase tracking-wider text-[10.5px]">
+                  Lead Date
+                </label>
+                <span className="text-[10px] text-slate-500 font-mono">
+                  ({formatDateToDMY(leadDate)})
+                </span>
+              </div>
+              <input
+                id={`${formId}-date`}
+                type="date"
+                value={leadDate}
+                onChange={(e) => setLeadDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
             </div>
-            <input
-              id={`${formId}-date`}
-              type="date"
-              value={leadDate}
-              onChange={(e) => setLeadDate(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
+
+            <div>
+              <label htmlFor={`${formId}-lead-city`} className="block font-bold text-slate-700 uppercase tracking-wider text-[10.5px] mb-1">
+                Location / City
+              </label>
+              <input
+                id={`${formId}-lead-city`}
+                type="text"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="e.g. Pune, Nashik, Solapur"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
           </div>
 
           {/* Row 5: Up to 5 Notes */}
@@ -347,14 +380,32 @@ export function AddLeadModal({
               placeholder=""
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
             />
-            <input
-              type="text"
-              value={note3}
-              onChange={(e) => setNote3(e.target.value)}
-              placeholder=""
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-            />
-          </div>
+              <input
+                type="text"
+                value={note3}
+                onChange={(e) => setNote3(e.target.value)}
+                placeholder=""
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+              />
+              {isEditing && (
+                <>
+                  <input
+                    type="text"
+                    value={note4}
+                    onChange={(e) => setNote4(e.target.value)}
+                    placeholder="Note 4"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={note5}
+                    onChange={(e) => setNote5(e.target.value)}
+                    placeholder="Note 5"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </>
+              )}
+            </div>
 
           {/* Footer Controls */}
           <div className="flex items-center justify-between pt-4 border-t border-slate-200">
@@ -378,7 +429,7 @@ export function AddLeadModal({
                     : 'bg-blue-600 hover:bg-blue-700'
                 }`}
               >
-                {duplicateLead ? 'Duplicate Exists' : '+ Save Lead'}
+                {duplicateLead ? 'Duplicate Exists' : isEditing ? 'Save Changes' : '+ Save Lead'}
               </button>
             </div>
           </div>

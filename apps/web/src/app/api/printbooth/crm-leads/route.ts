@@ -3,12 +3,62 @@ import crypto from 'crypto';
 import { prisma, resolveBusinessId } from '@homeseva/db';
 import { PrintboothLeadItem } from '@/businesses/adjs/types';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import {
+  deleteLeadActivities,
+  detectPatchActivityActions,
+  hasMeaningfulLeadCall,
+  isCallerActivityActor,
+  recordBatchCreatedLeadActivities,
+  recordCrmLeadActivity,
+} from '@/lib/crmActivityTracker';
 
 export const dynamic = 'force-dynamic';
 
-async function isAuthorized(): Promise<boolean> {
+/**
+ * Normalizes any incoming leadDate (YYYY-MM-DD, DD/MM/YYYY, or Excel serial like 46065)
+ * to a valid calendar YYYY-MM-DD within 1900..2100, falling back to today's UTC date.
+ */
+function sanitizeLeadDate(raw: unknown): string {
+  const fallback = new Date().toISOString().slice(0, 10);
+  if (raw === null || raw === undefined) return fallback;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return fallback;
+
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const serial = Number(trimmed);
+    if (Number.isFinite(serial) && serial >= 20000 && serial <= 80000) {
+      const utc = new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000);
+      const yr = utc.getUTCFullYear();
+      if (yr >= 1900 && yr <= 2100) {
+        return utc.toISOString().slice(0, 10);
+      }
+    }
+    return fallback;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const yr = Number(trimmed.slice(0, 4));
+    if (yr >= 1900 && yr <= 2100) return trimmed;
+    return fallback;
+  }
+
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}$/.test(trimmed)) {
+    const [d, m, y] = trimmed.split(/[\/\-]/);
+    const yr = Number(y);
+    if (yr >= 1900 && yr <= 2100) {
+      return `${y}-${m!.padStart(2, '0')}-${d!.padStart(2, '0')}`;
+    }
+    return fallback;
+  }
+
+  return fallback;
+}
+
+async function getAuthContext() {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+  if (saSession?.isSuperAdmin) {
+    return { authorized: true, saSession, staffSession: null };
+  }
 
   const staffSession = await getCurrentStaffSession();
   if (
@@ -17,10 +67,15 @@ async function isAuthorized(): Promise<boolean> {
       staffSession.businessSlug === 'printbooth' ||
       staffSession.businessSlug === '7')
   ) {
-    return true;
+    return { authorized: true, saSession: null, staffSession };
   }
 
-  return false;
+  return { authorized: false, saSession: null, staffSession: null };
+}
+
+async function isAuthorized(): Promise<boolean> {
+  const ctx = await getAuthContext();
+  return ctx.authorized;
 }
 
 function formatPrintboothLead(row: any): PrintboothLeadItem {
@@ -61,6 +116,7 @@ function formatPrintboothLead(row: any): PrintboothLeadItem {
     phone: row.phone || '',
     shopName: (row.shopName ?? row.shop_name) || undefined,
     locationCategory: (row.locationCategory ?? row.location_category) || undefined,
+    city: row.city || undefined,
     status: row.status || 'Interested',
     callCount: typeof (row.callCount ?? row.call_count) === 'number' ? (row.callCount ?? row.call_count) : 0,
     notesList,
@@ -93,10 +149,15 @@ export async function GET(req: NextRequest) {
     if (telecallerId && telecallerId !== 'all') {
       where.telecallerId = telecallerId;
     }
+    if (month) {
+      where.leadDate = { startsWith: month };
+    } else if (year) {
+      where.leadDate = { startsWith: year };
+    }
 
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
     const limitParam = searchParams.get('limit');
-    const take = limitParam ? Math.min(1000, Math.max(1, parseInt(limitParam, 10) || 500)) : 500;
+    const take = limitParam ? Math.min(2500, Math.max(1, parseInt(limitParam, 10) || 2500)) : 2500;
     const skip = (!limitParam && !searchParams.get('page')) ? undefined : (page - 1) * take;
 
     const rows = await prisma.printboothLead.findMany({
@@ -128,10 +189,14 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
 
     const canonicalBizId = await resolveBusinessId('adjs');
     const body = await req.json();
@@ -156,7 +221,7 @@ export async function POST(req: NextRequest) {
         existingInDb.map((l) => (l.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean)
       );
 
-      const created: any[] = [];
+      const toCreate: any[] = [];
       for (const item of body.leads) {
         const itemDigits = (item.phone || '').replace(/\D/g, '').slice(-10);
         if (itemDigits && seenPhones.has(itemDigits)) {
@@ -167,28 +232,58 @@ export async function POST(req: NextRequest) {
         }
 
         const notesList = item.notesList || ['', '', '', '', ''];
-        const leadDate = item.leadDate || new Date().toISOString().slice(0, 10);
+        const leadDate = sanitizeLeadDate(item.leadDate);
 
-        const newLead = await prisma.printboothLead.create({
-          data: {
-            businessId: canonicalBizId,
-            telecallerId: item.telecallerId || null,
-            telecallerName: item.telecallerName || null,
-            telecallerEmail: item.telecallerEmail || null,
-            clientName: item.clientName || 'Merchant Inquiry',
-            phone: item.phone,
-            shopName: item.shopName || null,
-            locationCategory: item.locationCategory || null,
-            status: item.status || 'Interested',
-            callCount: typeof item.callCount === 'number' ? item.callCount : 0,
-            notesList: notesList,
-            leadDate,
-            kioskModel: item.kioskModel || null,
-            unitsOrdered: typeof item.unitsOrdered === 'number' ? item.unitsOrdered : 1,
-            installationCity: item.installationCity || null,
-          },
+        toCreate.push({
+          businessId: canonicalBizId,
+          telecallerId: item.telecallerId || null,
+          telecallerName: item.telecallerName || null,
+          telecallerEmail: item.telecallerEmail || null,
+          clientName: item.clientName || 'Merchant Inquiry',
+          phone: item.phone,
+          shopName: item.shopName || null,
+          locationCategory: item.locationCategory || null,
+          city: item.city || null,
+          status: item.status || 'Interested',
+          callCount: typeof item.callCount === 'number' ? item.callCount : 0,
+          notesList: notesList,
+          leadDate,
+          kioskModel: item.kioskModel || null,
+          unitsOrdered: typeof item.unitsOrdered === 'number' ? item.unitsOrdered : 1,
+          installationCity: item.installationCity || null,
         });
-        created.push(formatPrintboothLead(newLead));
+      }
+
+      const created: any[] = [];
+      if (toCreate.length > 0) {
+        await prisma.$transaction(
+          async (tx) => {
+            for (let i = 0; i < toCreate.length; i += 25) {
+              const chunk = toCreate.slice(i, i + 25);
+              const inserted = await Promise.all(
+                chunk.map((data) => tx.printboothLead.create({ data }))
+              );
+              for (const row of inserted) {
+                created.push(formatPrintboothLead(row));
+              }
+            }
+          },
+          { maxWait: 5000, timeout: 20000 }
+        );
+      }
+      if (created.length > 0) {
+        try {
+          await recordBatchCreatedLeadActivities({
+            businessSlug: 'adjs',
+            leads: created.map((c) => ({
+              id: c.id,
+              telecallerId: c.telecallerId || (isCallerActor ? auth.staffSession?.memberId : null),
+              status: c.status,
+            })),
+          });
+        } catch (actErr) {
+          console.warn('Batch Printbooth activity tracking warning:', actErr);
+        }
       }
       return NextResponse.json({ success: true, count: created.length, leads: created });
     }
@@ -218,7 +313,7 @@ export async function POST(req: NextRequest) {
     }
 
     const notesList = body.notesList || ['', '', '', '', ''];
-    const leadDate = body.leadDate || new Date().toISOString().slice(0, 10);
+    const leadDate = sanitizeLeadDate(body.leadDate);
     const assignedId =
       typeof body.id === 'string' &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id)
@@ -229,13 +324,14 @@ export async function POST(req: NextRequest) {
       data: {
         id: assignedId,
         businessId: canonicalBizId,
-        telecallerId: body.telecallerId || null,
-        telecallerName: body.telecallerName || null,
-        telecallerEmail: body.telecallerEmail || null,
+        telecallerId: body.telecallerId || (isCallerActor ? auth.staffSession?.memberId : null) || null,
+        telecallerName: body.telecallerName || (isCallerActor ? auth.staffSession?.memberName : null) || null,
+        telecallerEmail: body.telecallerEmail || (isCallerActor ? auth.staffSession?.email : null) || null,
         clientName: body.clientName || 'Merchant Inquiry',
         phone: body.phone,
         shopName: body.shopName || null,
         locationCategory: body.locationCategory || null,
+        city: body.city || null,
         status: body.status || 'Interested',
         callCount: typeof body.callCount === 'number' ? body.callCount : 0,
         notesList: notesList,
@@ -245,6 +341,20 @@ export async function POST(req: NextRequest) {
         installationCity: body.installationCity || null,
       },
     });
+
+    try {
+      await recordCrmLeadActivity({
+        businessSlug: 'adjs',
+        memberId: createdLead.telecallerId,
+        leadId: createdLead.id,
+        isNewLead: true,
+        hasCallTouch: isCallerActor && hasMeaningfulLeadCall(createdLead),
+        actions: ['created'],
+        statusAtTime: createdLead.status,
+      });
+    } catch (actErr) {
+      console.warn('Printbooth lead activity tracking warning:', actErr);
+    }
 
     return NextResponse.json({
       success: true,
@@ -258,10 +368,14 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
 
     const canonicalBizId = await resolveBusinessId('adjs');
     const body = await req.json();
@@ -277,8 +391,10 @@ export async function PATCH(req: NextRequest) {
     if (updates.status !== undefined) data.status = updates.status;
     if (updates.callCount !== undefined) data.callCount = updates.callCount;
     if (updates.notesList !== undefined) data.notesList = updates.notesList;
+    if (updates.leadDate !== undefined) data.leadDate = sanitizeLeadDate(updates.leadDate);
     if (updates.shopName !== undefined) data.shopName = updates.shopName;
     if (updates.locationCategory !== undefined) data.locationCategory = updates.locationCategory;
+    if (updates.city !== undefined) data.city = updates.city ? String(updates.city).trim() : null;
     if (updates.kioskModel !== undefined) data.kioskModel = updates.kioskModel;
     if (updates.unitsOrdered !== undefined) data.unitsOrdered = updates.unitsOrdered;
     if (updates.installationCity !== undefined) data.installationCity = updates.installationCity;
@@ -298,6 +414,25 @@ export async function PATCH(req: NextRequest) {
       where: { id },
       data,
     });
+
+    if (isCallerActor) {
+      const { actions, hasCallTouch } = detectPatchActivityActions(updates, existing);
+      if (hasCallTouch) {
+        const targetMemberId = updated.telecallerId || auth.staffSession?.memberId;
+        try {
+          await recordCrmLeadActivity({
+            businessSlug: 'adjs',
+            memberId: targetMemberId,
+            leadId: updated.id,
+            hasCallTouch: true,
+            actions,
+            statusAtTime: updated.status,
+          });
+        } catch (actErr) {
+          console.warn('Printbooth patch activity tracking warning:', actErr);
+        }
+      }
+    }
 
     return NextResponse.json({
       success: true,
@@ -330,6 +465,8 @@ export async function DELETE(req: NextRequest) {
         businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
       },
     });
+
+    await deleteLeadActivities('adjs', id).catch(() => {});
 
     return NextResponse.json({ success: true, message: 'Lead deleted successfully' });
   } catch (error: any) {

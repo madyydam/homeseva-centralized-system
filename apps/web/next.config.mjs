@@ -1,12 +1,10 @@
 /** @type {import('next').NextConfig} */
-const BUILD_ID = `${Date.now()}`;
-
 const nextConfig = {
   output: 'standalone',
   poweredByHeader: false,
   reactStrictMode: false,
-  env: {
-    NEXT_PUBLIC_BUILD_ID: BUILD_ID,
+  experimental: {
+    serverComponentsExternalPackages: ['pdf-parse'],
   },
   async headers() {
     return [

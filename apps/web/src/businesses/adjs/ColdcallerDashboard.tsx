@@ -1,22 +1,23 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import Link from 'next/link';
 import {
   FileSpreadsheet,
   CalendarRange,
   Clock,
   CheckCircle2,
   LogOut,
-  PhoneCall,
   Menu,
   X,
   Printer,
   PanelLeftClose,
   PanelLeftOpen,
+  UserCheck,
 } from 'lucide-react';
+import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
 import { BusinessDashboardProps } from '../types';
 import { CrmView } from './CrmView';
+import { DailyReportingView } from './DailyReportingView';
 import { logoutUser } from '@/lib/clientAuth';
 
 const COLD_CALLER_TABS = [
@@ -44,6 +45,12 @@ const COLD_CALLER_TABS = [
     sub: 'Closed kiosk sales',
     icon: CheckCircle2,
   },
+  {
+    id: 'daily-reporting',
+    label: 'Daily Reporting',
+    sub: 'Punch in & out attendance logs',
+    icon: UserCheck,
+  },
 ] as const;
 
 export function ColdcallerDashboard({
@@ -52,32 +59,11 @@ export function ColdcallerDashboard({
   memberName,
   memberEmail,
 }: BusinessDashboardProps) {
-  const [activeTab, setActiveTab] = useState<'sheet' | 'annual' | 'follow-up' | 'converted'>('sheet');
+  const [activeTab, setActiveTab] = useState<
+    'sheet' | 'annual' | 'follow-up' | 'converted' | 'daily-reporting'
+  >('sheet');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('homeseva_sidebar_collapsed');
-        if (saved !== null) {
-          setIsSidebarCollapsed(saved === 'true');
-        }
-      } catch { }
-    }
-  }, []);
-
-  const toggleSidebar = () => {
-    setIsSidebarCollapsed((prev) => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('homeseva_sidebar_collapsed', String(next));
-        } catch { }
-      }
-      return next;
-    });
-  };
+  const { isSidebarCollapsed, toggleSidebar } = useSidebarCollapse();
 
   // Dynamic Session Identity with Client & Cookie Hydration
   const [profile, setProfile] = useState({
@@ -253,7 +239,7 @@ export function ColdcallerDashboard({
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id)}
                     title={isSidebarCollapsed ? `${tab.label} — ${tab.sub}` : undefined}
-                    className={`w-full flex items-center rounded-xl transition ${isSidebarCollapsed ? 'justify-center p-2.5' : 'space-x-2.5 px-3 py-2 text-left'
+                    className={`w-full flex items-center rounded-xl transition ${isSidebarCollapsed ? 'justify-center p-2.5' : 'space-x-2.5 px-3 py-2.5 text-left'
                       } ${isActive
                         ? 'bg-blue-50/90 text-blue-900 border border-blue-200 shadow-2xs font-bold'
                         : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -261,12 +247,7 @@ export function ColdcallerDashboard({
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`} />
                     {!isSidebarCollapsed && (
-                      <div className="min-w-0">
-                        <span className="block text-xs font-bold leading-tight">{tab.label}</span>
-                        <span className="block text-[10px] text-slate-400 font-medium truncate mt-0.5">
-                          {tab.sub}
-                        </span>
-                      </div>
+                      <span className="text-xs font-bold leading-tight truncate">{tab.label}</span>
                     )}
                   </button>
                 );
@@ -327,17 +308,8 @@ export function ColdcallerDashboard({
 
       {/* Main Calling Workspace Canvas */}
       <main className="flex-1 flex flex-col min-w-0 bg-slate-50">
-    {/* Top Header Bar */}
-    <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-20">
-      <div>
-        <span className="text-sm font-extrabold text-slate-900">
-          ADJS · PRINTBOOTH™
-        </span>
-      </div>
-    </header>
-
-    {/* Body Canvas */}
-    <div className="p-6 max-w-7xl">
+        {/* Body Canvas */}
+        <div className="p-4 sm:p-6 w-full max-w-[1600px]">
       {activeTab === 'sheet' && (
         <CrmView
           telecallerId={profile.id || memberId}
@@ -375,6 +347,14 @@ export function ColdcallerDashboard({
           telecallerEmail={profile.email || memberEmail}
           initialViewMode="month-sheet"
           initialStatusFilter="converted"
+        />
+      )}
+
+      {activeTab === 'daily-reporting' && (
+        <DailyReportingView
+          memberId={profile.id || memberId || ''}
+          memberName={profile.name || memberName || 'Staff Member'}
+          memberRole={profile.role}
         />
       )}
     </div>

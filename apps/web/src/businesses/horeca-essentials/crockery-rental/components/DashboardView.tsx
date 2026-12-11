@@ -349,7 +349,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           {booking.customer_name}
                         </h4>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          Venue: <strong>{booking.venue_name}</strong> • Phone: {booking.customer_phone}
+                          Venue: <strong>{booking.venue_name}</strong>{booking.customer_phone ? ` • Phone: ${booking.customer_phone}` : ''}
                         </p>
                       </div>
 

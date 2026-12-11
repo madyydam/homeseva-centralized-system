@@ -129,7 +129,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
 
     const dispatches = booking.items.map((bi) => ({
       itemId: bi.item_id,
-      quantity: counts[bi.item_id]?.total || bi.quantity,
+      quantity: counts[bi.item_id]?.total ?? bi.quantity,
     }));
 
     dispatchBooking(booking.id, dispatches, vehicleDetails, signature, driverName);
@@ -141,7 +141,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
   };
 
   const totalLoadedPieces = booking.items.reduce(
-    (sum, i) => sum + (counts[i.item_id]?.total || i.quantity),
+    (sum, i) => sum + (counts[i.item_id]?.total ?? i.quantity),
     0
   );
 
@@ -249,9 +249,11 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                       {booking.customer_name}
                     </h2>
                     <p className="text-slate-600">{booking.customer_address}</p>
-                    <p className="text-slate-800 font-medium">
-                      Customer Phone: <strong className="font-mono">{booking.customer_phone}</strong>
-                    </p>
+                    {booking.customer_phone && (
+                      <p className="text-slate-800 font-medium">
+                        Customer Phone: <strong className="font-mono">{booking.customer_phone}</strong>
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1 sm:border-l sm:border-slate-200 sm:pl-4">
@@ -373,7 +375,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
               <div>
                 <span className="text-muted-foreground uppercase font-bold text-[10px]">Contact Person</span>
                 <p className="font-bold text-foreground text-sm mt-0.5">{booking.contact_person || booking.customer_name}</p>
-                <p className="text-muted-foreground text-xs font-mono">{booking.customer_phone}</p>
+                <p className="text-muted-foreground text-xs font-mono">{booking.customer_phone || 'No phone on file'}</p>
               </div>
             </div>
 
@@ -391,6 +393,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
               <div className="space-y-3">
                 {booking.items.map((item) => {
                   const master = masterItems.find((m) => m.id === item.item_id);
+                  const isCustomItem = Boolean(item.is_custom || item.item_id?.startsWith('custom-'));
                   const inGodown = master?.in_godown || 0;
                   const packSize = item.pack_size || 25;
                   const current = counts[item.item_id] || { stacks: 0, loose: 0, total: item.quantity };
@@ -408,12 +411,23 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                             <span className="font-bold text-foreground text-sm">
                               {item.item_name}
                             </span>
-                            <span className="rounded bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
-                              Pack: {packSize} pcs/stack
-                            </span>
+                            {isCustomItem ? (
+                              <span className="rounded bg-indigo-500/10 px-2 py-0.5 text-xs font-bold text-indigo-700">
+                                Custom / External
+                              </span>
+                            ) : (
+                              <span className="rounded bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
+                                Pack: {packSize} pcs/stack
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-muted-foreground mt-0.5">
-                            Booked: <strong>{item.quantity}</strong> | Clean in Godown: <strong>{inGodown}</strong>
+                            Booked: <strong>{item.quantity}</strong> |{' '}
+                            {isCustomItem ? (
+                              <span>Custom line (no godown stock deduction)</span>
+                            ) : (
+                              <span>Clean in Godown: <strong>{inGodown}</strong></span>
+                            )}
                           </p>
                         </div>
 

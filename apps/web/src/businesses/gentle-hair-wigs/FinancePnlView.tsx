@@ -56,8 +56,8 @@ const FIXED_EXPENSE_CATEGORIES = [
 
 export function FinancePnlView({ branch, data, onDataChange, userRole }: FinancePnlViewProps) {
   // Month & Year state
-  const [selectedYear, setSelectedYear] = useState('2026');
-  const [selectedMonth, setSelectedMonth] = useState('10'); // October default
+  const [selectedYear, setSelectedYear] = useState(() => String(new Date().getFullYear()));
+  const [selectedMonth, setSelectedMonth] = useState(() => String(new Date().getMonth() + 1).padStart(2, '0'));
   const [filterType, setFilterType] = useState<'all' | 'sale' | 'expense'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -67,7 +67,10 @@ export function FinancePnlView({ branch, data, onDataChange, userRole }: Finance
   const [txCategory, setTxCategory] = useState<FinanceTransactionItem['category']>('Hair Wig Sale');
   const [txDescription, setTxDescription] = useState('');
   const [txAmount, setTxAmount] = useState<number | ''>('');
-  const [txDate, setTxDate] = useState(`2026-10-29`);
+  const [txDate, setTxDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
   const [txPaymentMode, setTxPaymentMode] = useState<FinanceTransactionItem['paymentMode']>('UPI / QR Pay');
   const [txRecordedBy, setTxRecordedBy] = useState(userRole || 'Studio Manager');
 

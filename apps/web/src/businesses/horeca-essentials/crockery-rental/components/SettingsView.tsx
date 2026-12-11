@@ -8,6 +8,13 @@ export const SettingsView: React.FC = () => {
   const [formData, setFormData] = useState<BusinessProfile>(profile);
   const [saved, setSaved] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isDirtyRef = useRef(false);
+
+  useEffect(() => {
+    if (!isDirtyRef.current) {
+      setFormData(profile);
+    }
+  }, [profile]);
 
   useEffect(() => {
     return () => {
@@ -15,8 +22,14 @@ export const SettingsView: React.FC = () => {
     };
   }, []);
 
+  const updateFormData = (updater: BusinessProfile | ((prev: BusinessProfile) => BusinessProfile)) => {
+    isDirtyRef.current = true;
+    setFormData(updater);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    isDirtyRef.current = false;
     updateProfile(formData);
     setSaved(true);
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -60,7 +73,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, name: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-bold"
                 required
               />
@@ -70,7 +83,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.tagline}
-                onChange={(e) => setFormData({ ...formData, tagline: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, tagline: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1"
               />
             </div>
@@ -82,7 +95,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.phone}
-                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, phone: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1"
                 required
               />
@@ -92,7 +105,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.alt_phone}
-                onChange={(e) => setFormData({ ...formData, alt_phone: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, alt_phone: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1"
               />
             </div>
@@ -101,7 +114,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.gstin}
-                onChange={(e) => setFormData({ ...formData, gstin: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, gstin: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-mono"
               />
             </div>
@@ -112,7 +125,7 @@ export const SettingsView: React.FC = () => {
             <input
               type="text"
               value={formData.address}
-              onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+              onChange={(e) => updateFormData({ ...formData, address: e.target.value })}
               className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1"
               required
             />
@@ -131,7 +144,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.upi_id}
-                onChange={(e) => setFormData({ ...formData, upi_id: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, upi_id: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-mono font-bold text-amber-700"
                 required
               />
@@ -141,7 +154,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.bank_name}
-                onChange={(e) => setFormData({ ...formData, bank_name: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, bank_name: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1"
               />
             </div>
@@ -153,7 +166,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.account_number}
-                onChange={(e) => setFormData({ ...formData, account_number: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, account_number: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-mono"
               />
             </div>
@@ -162,7 +175,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="text"
                 value={formData.ifsc}
-                onChange={(e) => setFormData({ ...formData, ifsc: e.target.value })}
+                onChange={(e) => updateFormData({ ...formData, ifsc: e.target.value })}
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-mono uppercase"
               />
             </div>
@@ -186,7 +199,7 @@ export const SettingsView: React.FC = () => {
                 max="5"
                 value={formData.return_buffer_days}
                 onChange={(e) =>
-                  setFormData({ ...formData, return_buffer_days: parseInt(e.target.value) || 0 })
+                  updateFormData({ ...formData, return_buffer_days: parseInt(e.target.value) || 0 })
                 }
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-bold font-mono"
               />
@@ -205,7 +218,7 @@ export const SettingsView: React.FC = () => {
                 min="1.0"
                 value={formData.late_fee_multiplier}
                 onChange={(e) =>
-                  setFormData({ ...formData, late_fee_multiplier: parseFloat(e.target.value) || 1.0 })
+                  updateFormData({ ...formData, late_fee_multiplier: parseFloat(e.target.value) || 1.0 })
                 }
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-bold font-mono"
               />
@@ -224,7 +237,7 @@ export const SettingsView: React.FC = () => {
                 max="100"
                 value={formData.min_advance_percent}
                 onChange={(e) =>
-                  setFormData({ ...formData, min_advance_percent: parseInt(e.target.value) || 0 })
+                  updateFormData({ ...formData, min_advance_percent: parseInt(e.target.value) || 0 })
                 }
                 className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 font-bold font-mono"
               />
@@ -236,7 +249,7 @@ export const SettingsView: React.FC = () => {
               <input
                 type="checkbox"
                 checked={formData.cleaning_stage_enabled}
-                onChange={(e) => setFormData({ ...formData, cleaning_stage_enabled: e.target.checked })}
+                onChange={(e) => updateFormData({ ...formData, cleaning_stage_enabled: e.target.checked })}
                 className="rounded"
               />
               <span>Enable Mandatory Washing / Cleaning Queue Stage upon Return</span>
@@ -253,7 +266,7 @@ export const SettingsView: React.FC = () => {
             <textarea
               rows={3}
               value={formData.terms_conditions}
-              onChange={(e) => setFormData({ ...formData, terms_conditions: e.target.value })}
+              onChange={(e) => updateFormData({ ...formData, terms_conditions: e.target.value })}
               className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs mt-1 resize-none"
             />
           </div>
