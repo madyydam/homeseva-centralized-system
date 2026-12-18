@@ -15,8 +15,8 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   private retryAttempt = 0;
   private readonly maxAutoRetries = 5;
   private subscribers: Array<() => void> = [];
-  private onlineHandler?: () => void;
-  private visibilityHandler?: () => void;
+  private onlineHandler?: (() => void) | undefined;
+  private visibilityHandler?: (() => void) | undefined;
   private hasTriggeredInitialSync = false;
 
   constructor(businessSlug: string, storageKey: string, initialData: T, section: string = 'main') {
