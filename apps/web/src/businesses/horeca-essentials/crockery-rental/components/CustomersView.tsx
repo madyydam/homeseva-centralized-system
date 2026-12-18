@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useInventory } from '../InventoryContext';
-import { Customer } from '../types';
+import { Customer, Invoice } from '../types';
 import { canManagerOrOwnerAccess, findCustomerDuplicateWarning } from '../invoiceLineLogic';
 import {
   Users,
@@ -20,17 +20,24 @@ import {
   Pencil,
   Trash2,
   Tags,
+  BookOpen,
 } from 'lucide-react';
 import { ImportCustomersExcelModal } from './ImportCustomersExcelModal';
 import { CustomerRateCardModal } from './CustomerRateCardModal';
+import { CustomerLedgerModal } from './CustomerLedgerModal';
 
-export const CustomersView: React.FC = () => {
+interface CustomersViewProps {
+  onSelectInvoice?: ((invoice: Invoice) => void) | undefined;
+}
+
+export const CustomersView: React.FC<CustomersViewProps> = ({ onSelectInvoice }) => {
   const { customers, customerRates, bookings, invoices, addCustomer, updateCustomer, deleteCustomer, bulkAddCustomers, role } = useInventory();
   const canEditCustomer = canManagerOrOwnerAccess(role);
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<'all' | 'regular' | 'caterer' | 'vip' | 'blacklisted'>('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [rateCardCustomerId, setRateCardCustomerId] = useState<string | null>(null);
+  const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
 
   const selectedCustomer = useMemo(
     () => (selectedCustomerId ? customers.find((c) => c.id === selectedCustomerId) || null : null),
@@ -40,6 +47,11 @@ export const CustomersView: React.FC = () => {
   const rateCardCustomer = useMemo(
     () => (rateCardCustomerId ? customers.find((c) => c.id === rateCardCustomerId) || null : null),
     [customers, rateCardCustomerId]
+  );
+
+  const ledgerCustomer = useMemo(
+    () => (ledgerCustomerId ? customers.find((c) => c.id === ledgerCustomerId) || null : null),
+    [customers, ledgerCustomerId]
   );
 
   const rateCountByCustomer = useMemo(() => {
@@ -86,15 +98,21 @@ export const CustomersView: React.FC = () => {
     if (rateCardCustomerId === customerToDelete.id) {
       setRateCardCustomerId(null);
     }
+    if (ledgerCustomerId === customerToDelete.id) {
+      setLedgerCustomerId(null);
+    }
     setCustomerToDelete(null);
   };
 
-  const blacklistedCount = useMemo(() => {
-    return customers.filter((c) => c.tag === 'blacklisted').length;
-  }, [customers]);
-
-  const vipCount = useMemo(() => {
-    return customers.filter((c) => c.tag === 'vip').length;
+  const { blacklistedCount, vipCount } = useMemo(() => {
+    let blacklisted = 0;
+    let vip = 0;
+    for (let i = 0; i < customers.length; i++) {
+      const t = customers[i]?.tag;
+      if (t === 'blacklisted') blacklisted++;
+      else if (t === 'vip') vip++;
+    }
+    return { blacklistedCount: blacklisted, vipCount: vip };
   }, [customers]);
 
   const filteredCustomers = useMemo(() => {
@@ -677,6 +695,15 @@ export const CustomersView: React.FC = () => {
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  onClick={() => setLedgerCustomerId(selectedCustomer.id)}
+                  title="Open detailed Tally / ERP Party Ledger"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Ledger</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setRateCardCustomerId(selectedCustomer.id)}
                   title="Open customer item-wise Rate Card"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-500/20 transition cursor-pointer"
@@ -688,10 +715,11 @@ export const CustomersView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openEditCustomerModal(selectedCustomer)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted transition cursor-pointer"
+                    title="Edit Profile"
+                    aria-label={`Edit ${selectedCustomer.name}`}
+                    className="inline-flex items-center justify-center rounded-lg border border-border bg-background p-2 text-muted-foreground hover:text-primary hover:bg-muted transition cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    <span>Edit Profile</span>
                   </button>
                 )}
                 <button
@@ -1005,6 +1033,15 @@ export const CustomersView: React.FC = () => {
         <CustomerRateCardModal
           customer={rateCardCustomer}
           onClose={() => setRateCardCustomerId(null)}
+        />
+      )}
+
+      {/* Detailed Customer Party Ledger Modal */}
+      {ledgerCustomer && (
+        <CustomerLedgerModal
+          customer={ledgerCustomer}
+          onClose={() => setLedgerCustomerId(null)}
+          onSelectInvoice={onSelectInvoice}
         />
       )}
 

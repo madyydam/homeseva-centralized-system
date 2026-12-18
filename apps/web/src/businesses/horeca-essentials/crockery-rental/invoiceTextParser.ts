@@ -24,6 +24,28 @@ function cleanNum(raw: string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function normalizeUnit(raw?: string): string {
+  const lower = (raw || 'Nos').trim().toLowerCase();
+  if (lower.startsWith('no')) return 'Nos';
+  if (lower.startsWith('pc')) return 'Pcs';
+  if (lower.startsWith('set')) return 'Set';
+  if (lower.startsWith('pair')) return 'Pair';
+  if (lower.startsWith('trip')) return 'Trip';
+  if (lower.startsWith('box')) return 'Box';
+  if (lower.startsWith('pkt')) return 'Pkt';
+  if (lower.startsWith('unit')) return 'Unit';
+  return 'Nos';
+}
+
+function isTransportDescription(desc: string, hsn?: string): boolean {
+  if (hsn === '996511') return true;
+  return /transport\s*(?:&?\s*logistics|charges?)?|delivery charges/i.test(desc);
+}
+
 /**
  * Normalizes dates like "03-Dec-26", "02/12/26", "3/12/2026", "2026-12-03" -> "YYYY-MM-DD".
  */
@@ -68,7 +90,9 @@ function detectFirmFormat(rawText: string): InvoiceFirm {
     lower.includes('27aajfh4134k1z8') ||
     lower.includes('grandstand trinity') ||
     lower.includes('yes bank') ||
-    lower.includes('consignee (ship to)')
+    lower.includes('consignee (ship to)') ||
+    /\d{2}-\d{2}\/ccg\/\d+/i.test(rawText) ||
+    lower.includes('ccg rental charges')
   ) {
     return 'homeseva';
   }
@@ -137,6 +161,98 @@ function extractCustomerSection(lines: string[], startLabel: RegExp, stopPattern
   };
 }
 
+interface PendingTallyRow {
+  chargeTitle: string;
+  hsn: string;
+  amount: number;
+  subLines: string[];
+}
+
+function isTableHeaderLine(line: string): boolean {
+  return (
+    /(particulars|description)/i.test(line) &&
+    (/(qty|quantity)/i.test(line) ||
+      /rate/i.test(line) ||
+      /amount/i.test(line) ||
+      /hsn/i.test(line))
+  );
+}
+
+function isPageBreakStart(line: string): boolean {
+  return (
+    /^continued\b/i.test(line) ||
+    /^this is a computer generated invoice/i.test(line) ||
+    /^tax invoice\s*\(\s*page\s*\d+/i.test(line)
+  );
+}
+
+function buildLineFromTallyBlock(
+  block: PendingTallyRow,
+  defaultDays: number,
+  ts: number,
+  nextIdx: number
+): { line?: InvoiceLine; transportAdd: number } {
+  const narration = block.subLines.join(' ').replace(/\s+/g, ' ').trim();
+  const isTransport = isTransportDescription(block.chargeTitle, block.hsn);
+  if (isTransport) {
+    return { transportAdd: block.amount };
+  }
+
+  let description = narration || block.chargeTitle;
+  let qty = 1;
+  let per = 'Nos';
+  let rate = block.amount;
+  let days = Math.max(1, defaultDays || 1);
+
+  if (narration) {
+    // 1) Narration with unit + @rate + optional X{days}day:
+    //    e.g. "Soup Bowl and Saucer 120 Nos @8 Per Nos X1day"
+    //    e.g. "Dinner Plate 150nos @4.5 Per Nos X1day"
+    const fullNarrationMatch = narration.match(
+      /^(.+?)\s+(\d+(?:\.\d+)?)\s*(nos?|pcs?|sets?|pairs?|units?|trip|box|pkt)\b(?:\s*@\s*([\d,]+(?:\.\d+)?))?(?:\s*(?:per\s+)?(?:nos?|pcs?|sets?|pairs?|units?|day|event))?(?:\s*[x×*]\s*(\d+)\s*days?)?/i
+    );
+    if (fullNarrationMatch) {
+      description = fullNarrationMatch[1]!.trim();
+      qty = cleanNum(fullNarrationMatch[2]) || 1;
+      per = normalizeUnit(fullNarrationMatch[3]);
+      const parsedDays = fullNarrationMatch[5] ? parseInt(fullNarrationMatch[5], 10) : 0;
+      days = Math.max(1, parsedDays || defaultDays || 1);
+      const parsedRate = fullNarrationMatch[4] ? cleanNum(fullNarrationMatch[4]) : 0;
+      rate = parsedRate > 0 ? parsedRate : round2(block.amount / Math.max(1, qty * days));
+    } else {
+      // 2) Narration with qty + @rate without unit word: "Chafing Dish 14 @280 X2days"
+      const compactMatch = narration.match(
+        /^(.+?)\s+(\d+(?:\.\d+)?)\s*@\s*([\d,]+(?:\.\d+)?)(?:.*?[x×*]\s*(\d+)\s*days?)?/i
+      );
+      if (compactMatch) {
+        description = compactMatch[1]!.trim();
+        qty = cleanNum(compactMatch[2]) || 1;
+        const parsedDays = compactMatch[4] ? parseInt(compactMatch[4], 10) : 0;
+        days = Math.max(1, parsedDays || defaultDays || 1);
+        rate = cleanNum(compactMatch[3]) || round2(block.amount / Math.max(1, qty * days));
+      }
+    }
+  }
+
+  const finalAmount = block.amount > 0 ? round2(block.amount) : round2(qty * rate * days);
+
+  return {
+    transportAdd: 0,
+    line: {
+      id: `item-${ts}-${nextIdx}`,
+      description,
+      particulars: description,
+      hsn_sac: block.hsn || '997319',
+      quantity: qty,
+      rate,
+      per,
+      days,
+      amount: finalAmount,
+      type: 'rent',
+    },
+  };
+}
+
 function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultDays: number): {
   lines: InvoiceLine[];
   transportCharge: number;
@@ -144,11 +260,7 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
   const resultLines: InvoiceLine[] = [];
   let transportCharge = 0;
 
-  let startIdx = rawLines.findIndex(
-    (l) =>
-      /\b(particulars|description)\b/i.test(l) &&
-      (/\b(qty|quantity)\b/i.test(l) || /\brate\b/i.test(l) || /\bamount\b/i.test(l))
-  );
+  let startIdx = rawLines.findIndex(isTableHeaderLine);
   if (startIdx === -1) {
     startIdx = 0;
   } else {
@@ -156,11 +268,38 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
   }
 
   let pendingDesc = '';
+  let pendingTallyRow: PendingTallyRow | null = null;
+  let inPageBreakHeader = false;
   const ts = Date.now();
+
+  const flushPendingTallyRow = () => {
+    if (!pendingTallyRow) return;
+    const built = buildLineFromTallyBlock(pendingTallyRow, defaultDays, ts, resultLines.length + 1);
+    transportCharge += built.transportAdd;
+    if (built.line) {
+      resultLines.push(built.line);
+    }
+    pendingTallyRow = null;
+  };
 
   for (let i = startIdx; i < rawLines.length; i++) {
     const line = rawLines[i]!.replace(/\s+/g, ' ').trim();
     if (!line) continue;
+
+    // Multi-page PDF/OCR support: skip repeated Tax Invoice headers between pages
+    if (inPageBreakHeader) {
+      if (isTableHeaderLine(line)) {
+        inPageBreakHeader = false;
+      }
+      continue;
+    }
+
+    if (isPageBreakStart(line)) {
+      flushPendingTallyRow();
+      pendingDesc = '';
+      inPageBreakHeader = true;
+      continue;
+    }
 
     // Stop at invoice footer/summary markers
     if (
@@ -168,23 +307,56 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
         line
       )
     ) {
+      flushPendingTallyRow();
       break;
     }
-    if (/^total\s+₹?\s*[\d,]+/i.test(line)) {
+    if (/^total\s*₹?\s*[\d,]+/i.test(line)) {
+      flushPendingTallyRow();
       break;
     }
-    if (/^(cgst|sgst|igst)\b/i.test(line)) {
+    if (/^(cgst|sgst|igst)(?:\b|\d)/i.test(line)) {
+      flushPendingTallyRow();
       continue;
     }
     if (/^(sl\.?|no\.?|rate|amount|days|quantity|hsn\/sac|per day)$/i.test(line)) {
       continue;
     }
 
+    // Attach standalone HSN/SAC code on the line immediately following a Tally row header
+    if (pendingTallyRow && !pendingTallyRow.hsn && /^\d{6,8}$/.test(line)) {
+      pendingTallyRow.hsn = line;
+      continue;
+    }
+
+    // Standalone serial number line (e.g. "1", "2") when Tally pdf-parse splits Sl No onto its own line
+    if (startIdx > 0 && /^\d{1,3}$/.test(line)) {
+      let nextNonEmpty = '';
+      for (let k = i + 1; k < rawLines.length; k++) {
+        const candidate = rawLines[k]!.replace(/\s+/g, ' ').trim();
+        if (candidate) {
+          nextNonEmpty = candidate;
+          break;
+        }
+      }
+      if (/^[A-Za-z][A-Za-z\s&/\-()]*?[A-Za-z)]\s*₹?\s*[\d,]+\.\d{2}$/.test(nextNonEmpty)) {
+        flushPendingTallyRow();
+        pendingDesc = '';
+        continue;
+      }
+    }
+
+    // Normalize minor zero-space joins from raw pdf-parse (e.g. "1CCG", "Charges997319260.00")
+    const normalizedRowLine = line
+      .replace(/^(\d{1,3})([A-Za-z])/, '$1 $2')
+      .replace(/([A-Za-z])(99\d{4}|\d{6,8}?)(?=\d[\d,]*\.\d{2}|$|\s)/g, '$1 $2')
+      .replace(/(99\d{4}|\d{6,8}?)(\d[\d,]*\.\d{2})/g, '$1 $2');
+
     // 1) HomeSeva 7-column row: [Sl] Description [HSN 6-8 digits] Qty Rate Days Amount
-    const hsMatch = line.match(
+    const hsMatch = normalizedRowLine.match(
       /^(?:(\d{1,3})\s+)?(.+?)\s+(\d{6,8})\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+(\d+)\s+₹?\s*([\d,]+(?:\.\d+)?)$/
     );
     if (hsMatch) {
+      flushPendingTallyRow();
       const descPart = hsMatch[2]!.trim();
       const fullDesc = (pendingDesc ? `${pendingDesc} ${descPart}` : descPart).replace(/^\d+\s+/, '').trim();
       pendingDesc = '';
@@ -192,9 +364,9 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
       const qty = cleanNum(hsMatch[4]) || 1;
       const rate = cleanNum(hsMatch[5]);
       const days = Math.max(1, Math.round(cleanNum(hsMatch[6]) || defaultDays || 1));
-      const amount = cleanNum(hsMatch[7]) || Math.round(qty * rate * days * 100) / 100;
+      const amount = cleanNum(hsMatch[7]) || round2(qty * rate * days);
 
-      if (/transport\s*&?\s*logistics|delivery charges/i.test(fullDesc)) {
+      if (isTransportDescription(fullDesc, hsn)) {
         transportCharge += amount;
       } else if (fullDesc) {
         resultLines.push({
@@ -213,13 +385,66 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
       continue;
     }
 
-    // 2) Someshwar / 5-column row: [Sr] Description Qty Rate Amount
-    const fiveColMatch = line.match(
+    // 2) Tally CCG row with sub-line narration:
+    //    "[Sl] CCG Rental Charges 997319 260.00" or "[Sl] TRANSPORT CHARGES 996511 2,000.00"
+    //    or multi-line pdf-parse: "CCG Rental Charges260.00" followed by "997319" on next line
+    const tallyHsnFirstMatch = normalizedRowLine.match(
+      /^(?:(\d{1,3})\s+)?([A-Za-z][A-Za-z\s&/\-()]+?)\s+(\d{6,8})\s+₹?\s*([\d,]+(?:\.\d{1,2})?)$/
+    );
+    const tallyAmtFirstMatch = !tallyHsnFirstMatch
+      ? normalizedRowLine.match(
+          /^(?:(\d{1,3})\s+)?([A-Za-z][A-Za-z\s&/\-()]+?)\s+₹?\s*([\d,]+(?:\.\d{1,2})?)\s+(\d{6,8})$/
+        )
+      : null;
+    const tallySplitLineMatch =
+      !tallyHsnFirstMatch && !tallyAmtFirstMatch && startIdx > 0
+        ? normalizedRowLine.match(
+            /^(?:(\d{1,3})\s+)?([A-Za-z][A-Za-z\s&/\-()]*?[A-Za-z)])\s*₹?\s*([\d,]+\.\d{2})$/
+          )
+        : null;
+
+    if (tallyHsnFirstMatch || tallyAmtFirstMatch || tallySplitLineMatch) {
+      const candidateTitle = (
+        tallyHsnFirstMatch
+          ? tallyHsnFirstMatch[2]
+          : tallyAmtFirstMatch
+          ? tallyAmtFirstMatch[2]
+          : tallySplitLineMatch![2]
+      )!.trim();
+      if (!/^(cgst|sgst|igst|gst|total|sub[\s-]*total|grand total|round off|amount|tax)/i.test(candidateTitle)) {
+        flushPendingTallyRow();
+        pendingDesc = '';
+        const hsn = tallyHsnFirstMatch
+          ? tallyHsnFirstMatch[3]!
+          : tallyAmtFirstMatch
+          ? tallyAmtFirstMatch[4]!
+          : '';
+        const amount = cleanNum(
+          tallyHsnFirstMatch
+            ? tallyHsnFirstMatch[4]
+            : tallyAmtFirstMatch
+            ? tallyAmtFirstMatch[3]
+            : tallySplitLineMatch![3]
+        );
+
+        pendingTallyRow = {
+          chargeTitle: candidateTitle,
+          hsn,
+          amount,
+          subLines: [],
+        };
+        continue;
+      }
+    }
+
+    // 3) Someshwar / 5-column row: [Sr] Description Qty Rate Amount
+    const fiveColMatch = normalizedRowLine.match(
       /^(?:(\d{1,3})\s+)?([A-Za-z].+?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+₹?\s*([\d,]+(?:\.\d+)?)$/
     );
     if (fiveColMatch) {
       const descPart = fiveColMatch[2]!.trim();
       if (!/^(cgst|sgst|igst|gst|total|sub[\s-]*total|round off|hsn)/i.test(descPart)) {
+        flushPendingTallyRow();
         const fullDesc = (pendingDesc ? `${pendingDesc} ${descPart}` : descPart).replace(/^\d+\s+/, '').trim();
         pendingDesc = '';
         const qty = cleanNum(fiveColMatch[3]) || 1;
@@ -231,7 +456,7 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
             ? Math.max(1, Math.round(amount / (qty * rate)))
             : Math.max(1, defaultDays || 1);
 
-        if (/transport\s*&?\s*logistics|delivery charges/i.test(fullDesc)) {
+        if (isTransportDescription(fullDesc)) {
           transportCharge += amount;
         } else if (fullDesc) {
           resultLines.push({
@@ -243,12 +468,18 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
             rate,
             per: 'Nos',
             days: inferredDays,
-            amount: amount || Math.round(qty * rate * inferredDays * 100) / 100,
+            amount: amount || round2(qty * rate * inferredDays),
             type: 'rent',
           });
         }
         continue;
       }
+    }
+
+    // Sub-line narration belonging to the active Tally CCG row (wrapped across 1-3 lines)
+    if (pendingTallyRow) {
+      pendingTallyRow.subLines.push(line);
+      continue;
     }
 
     // If line starts with serial number & text (multi-line wrapped item name before numeric columns)
@@ -261,15 +492,16 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
     }
   }
 
+  flushPendingTallyRow();
   return { lines: resultLines, transportCharge };
 }
 
 /**
  * Deterministic key-free invoice extractor tailored for Someshwar Enterprises and HomeSeva 2024-2025 formats
- * (and general text/OCR bills). Runs identically on PDF text and browser OCR output without any AI API key.
+ * (including multi-page Tally CCG invoices with wrapped sub-line narrations) and general text/OCR bills.
  */
 export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
-  const normalized = (rawText || '').replace(/\r/g, '\n');
+  const normalized = (rawText || '').replace(/\r\n?/g, '\n');
   const lines = normalized
     .split('\n')
     .map((l) => l.replace(/\s+/g, ' ').trim())
@@ -301,10 +533,23 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
       invoiceNumber = invLabelMatch[1]!.trim();
     }
   }
+  if (!invoiceNumber) {
+    const ccgMatch = normalized.match(/\b(\d{2}-\d{2}\/[A-Z]{2,6}\/\d{1,6})\b/i);
+    if (ccgMatch?.[1]) {
+      invoiceNumber = ccgMatch[1].trim();
+    }
+  }
 
-  const datedMatch = normalized.match(/Dated\s*[:\-]?\s*\n?\s*(\d{1,2}[/\-.A-Za-z]+\d{2,4})/i);
-  if (datedMatch) {
-    issuedAt = parseInvoiceDateString(datedMatch[1]) || issuedAt;
+  const DATE_TOKEN_SOURCE =
+    '(?:\\d{1,2}[-\\s/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[A-Za-z]*[-\\s/]\\d{2,4}|\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{2,4}|\\d{4}[/\\-]\\d{1,2}[/\\-]\\d{1,2})';
+  const datedLineRx = new RegExp(`\\bDated\\b[^\\n]*\\n?[^\\n]*?\\b(${DATE_TOKEN_SOURCE})\\b`, 'gi');
+  let datedMatch: RegExpExecArray | null;
+  while ((datedMatch = datedLineRx.exec(normalized)) !== null) {
+    const parsedDate = parseInvoiceDateString(datedMatch[1]);
+    if (parsedDate) {
+      issuedAt = parsedDate;
+      break;
+    }
   }
 
   const rentDaysMatch = normalized.match(/RENT IN DAYS[-\s:]*(\d+)/i);
@@ -312,9 +557,20 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
     rentDays = Math.max(1, parseInt(rentDaysMatch[1]!, 10) || 1);
   }
 
-  const dcMatch = normalized.match(/Dispatch Doc No\.?\s*[:\-]?\s*\n?\s*(DC\s*NO[-\s]*\d+|[A-Za-z0-9/\-]{2,24})/i);
-  if (dcMatch && !/^delivery/i.test(dcMatch[1]!)) {
-    dispatchDocNo = dcMatch[1]!.trim();
+  const dcLabelMatch = normalized.match(
+    /Dispatch Doc No\.?\s*[:\-]?\s*\n?\s*(DC\s*NO\.?[-\s]*\d+|[A-Za-z0-9/\-]{2,24})/i
+  );
+  if (
+    dcLabelMatch &&
+    !/^(delivery|dated|buyer|terms|destination|other|mode|reference)/i.test(dcLabelMatch[1]!)
+  ) {
+    dispatchDocNo = dcLabelMatch[1]!.trim();
+  }
+  if (!dispatchDocNo) {
+    const inlineDcMatch = normalized.match(/\b(DC\s*No\.?\s*[-\s:]+\d{1,6})\b/i);
+    if (inlineDcMatch?.[1]) {
+      dispatchDocNo = inlineDcMatch[1].replace(/\s+/g, ' ').trim();
+    }
   }
 
   const delDateMatch = normalized.match(/Delivery Date[-\s:]*([0-9/\-.A-Za-z]+)/i);
@@ -331,17 +587,24 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
   let buyer = { name: '', address: '', gstin: '', phone: '' };
   let consignee = { name: '', address: '', gstin: '', phone: '' };
 
+  const headerFieldStops = [
+    /^sl\.?\b/i,
+    /^particulars\b/i,
+    /^consignee\b/i,
+    /^buyer\b/i,
+    /^invoice\s*no\.?\b/i,
+    /^dated\b/i,
+    /^delivery\s*note\b/i,
+    /^mode\/terms/i,
+    /^reference\s*no/i,
+    /^other\s*references/i,
+    /^dispatch\s*doc/i,
+    /^tax\s*invoice/i,
+  ];
+
   if (firm === 'homeseva') {
-    buyer = extractCustomerSection(
-      lines,
-      /^buyer\s*\(bill to\)/i,
-      [/^sl\b/i, /^particulars\b/i, /^consignee\b/i]
-    );
-    consignee = extractCustomerSection(
-      lines,
-      /^consignee\s*\(ship to\)/i,
-      [/^buyer\s*\(bill to\)/i, /^sl\b/i, /^particulars\b/i]
-    );
+    buyer = extractCustomerSection(lines, /^buyer\s*\(bill to\)/i, headerFieldStops);
+    consignee = extractCustomerSection(lines, /^consignee\s*\(ship to\)/i, headerFieldStops);
   } else {
     buyer = extractCustomerSection(
       lines,
@@ -374,21 +637,25 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
   if (gstPctMatch) {
     taxRate = cleanNum(gstPctMatch[1]);
   } else {
-    const cgstPctMatch = normalized.match(/Rate\s*Amount[\s\S]*?\b(\d+(?:\.\d+)?)\s*%/i);
+    const cgstPctMatch = normalized.match(
+      /(?:Rate\s*Amount|HSN\/SAC[\s\S]*?Taxable)[\s\S]*?(?:\.\d{2}|\b)(\d{1,2}(?:\.\d+)?)\s*%/i
+    );
     if (cgstPctMatch) {
       const half = cleanNum(cgstPctMatch[1]);
       if (half > 0) taxRate = half * 2;
     }
   }
 
-  const rentAmount = Math.round(parsedLines.reduce((acc, l) => acc + (Number(l.amount) || 0), 0) * 100) / 100;
-  const subtotal = Math.max(0, Math.round((rentAmount + transportCharge) * 100) / 100);
-  const taxAmount = taxRate > 0 ? Math.round(((subtotal * taxRate) / 100) * 100) / 100 : 0;
-  const computedTotal = Math.round(subtotal + taxAmount);
+  const rentAmount = round2(parsedLines.reduce((acc, l) => acc + (Number(l.amount) || 0), 0));
+  const subtotal = Math.max(0, round2(rentAmount + transportCharge));
+  const taxAmount = taxRate > 0 ? round2((subtotal * taxRate) / 100) : 0;
+  const computedTotal = round2(subtotal + taxAmount);
 
   // Use printed Total / Grand Total when items couldn't be parsed, or match printed total
-  const printedTotalMatch = normalized.match(/(?:Grand Total|TOTAL)\s*[:\-]?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?/i);
-  const printedTotal = printedTotalMatch ? Math.round(cleanNum(printedTotalMatch[1])) : 0;
+  const printedTotalMatch = normalized.match(
+    /(?:^|\n)\s*(?:Grand Total|TOTAL)\s*[:\-]?\s*\n?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?/i
+  );
+  const printedTotal = printedTotalMatch ? round2(cleanNum(printedTotalMatch[1])) : 0;
   const totalAmount = parsedLines.length > 0 ? computedTotal : printedTotal;
 
   // Return date fallback

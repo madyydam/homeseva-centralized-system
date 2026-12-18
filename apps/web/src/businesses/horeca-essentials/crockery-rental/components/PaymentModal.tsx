@@ -11,12 +11,19 @@ interface PaymentModalProps {
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, onClose }) => {
-  const { recordPayment, role, profile } = useInventory();
+  const { recordPayment, role, profile, customers } = useInventory();
 
   const customerName = invoice ? invoice.customer_name : booking?.customer_name || 'Customer';
-  const customerId = booking?.customer_id || '';
+  const matchedCustomer = customers.find(
+    (c) => c.name.trim().toLowerCase() === customerName.trim().toLowerCase()
+  );
+  const customerId = booking?.customer_id || matchedCustomer?.id || '';
   const bookingId = invoice ? invoice.booking_id : booking?.id || '';
-  const bookingNumber = invoice ? invoice.booking_number : booking?.booking_number || '';
+  const bookingNumber = invoice
+    ? (invoice.booking_number && invoice.booking_number !== 'DIRECT'
+        ? invoice.booking_number
+        : invoice.invoice_number)
+    : booking?.booking_number || '';
   const defaultAmount = invoice ? invoice.balance_due : 1000;
 
   const [amount, setAmount] = useState(defaultAmount);
@@ -32,6 +39,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
     recordPayment({
       booking_id: bookingId,
       booking_number: bookingNumber,
+      invoice_id: invoice?.id,
       customer_id: customerId,
       customer_name: customerName,
       amount,
@@ -47,7 +55,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
       <div className="relative w-full max-w-md rounded-2xl border border-border bg-card shadow-2xl overflow-hidden my-6">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border bg-muted/40 px-6 py-4">

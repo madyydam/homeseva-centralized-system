@@ -33,6 +33,7 @@ import {
 } from './stockLogic';
 import { TRANSPORT_SAC_CODE } from './invoiceLineLogic';
 import { buildReturnDamageInvoiceLines } from './damageLineLogic';
+import { applyPaymentToInvoices } from './customerLedgerLogic';
 
 interface InventoryContextType {
   role: UserRole;
@@ -946,17 +947,14 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         }
       }
 
-      // Update invoice balance_due
-      const currentInvoices = invoicesRef.current;
-      const inv = currentInvoices.find((i) => i.booking_id === newPayment.booking_id);
-      if (inv) {
-        const nextBalance = Math.max(0, inv.balance_due - newPayment.amount);
-        const nextInvoices = currentInvoices.map((i) =>
-          i.id === inv.id ? { ...i, balance_due: nextBalance, status: (nextBalance === 0 ? 'paid' : 'final') as 'paid' | 'final' } : i
-        );
+      // Update invoice balance_due (supports booking-backed, direct invoice #, or FIFO on-account)
+      const { nextInvoices, updatedInvoices } = applyPaymentToInvoices(
+        invoicesRef.current,
+        newPayment
+      );
+      if (updatedInvoices.length > 0) {
         saveInvoices(nextInvoices);
-        const updatedInvoice = nextInvoices.find((i) => i.id === inv.id);
-        if (updatedInvoice) {
+        for (const updatedInvoice of updatedInvoices) {
           void syncToPostgres('upsert_invoice', updatedInvoice).then((res) =>
             reportSyncFailure('Failed to update invoice balance in PostgreSQL', res)
           );

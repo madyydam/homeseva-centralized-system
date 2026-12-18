@@ -605,7 +605,14 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
 
           {activeTab === 'items' && <ItemsView />}
 
-          {activeTab === 'customers' && <CustomersView />}
+          {activeTab === 'customers' && (
+            <CustomersView
+              onSelectInvoice={(inv) => {
+                setAutoDownloadInvoice(false);
+                setSelectedInvoice(inv);
+              }}
+            />
+          )}
 
           {activeTab === 'ledger' && <LedgerView />}
 

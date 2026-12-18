@@ -60,11 +60,6 @@ export class GentleHairWigsDatabase {
 
   constructor() {
     this.hydrateFromStorage();
-    if (typeof window !== 'undefined') {
-      setTimeout(() => {
-        this.syncFromDatabase();
-      }, 0);
-    }
   }
 
   subscribe(callback: () => void): () => void {

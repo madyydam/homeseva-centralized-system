@@ -1000,6 +1000,304 @@ test('CustomersView renders Pencil + Trash2 icon buttons and delete confirmation
   assert.ok(syncSrc.includes('Cannot delete this customer because they have existing bookings.'));
 });
 
+console.log('\n[17/17] Multi-Page Tally CCG Invoice Extraction Verification...');
+
+test('parseInvoiceTextToDraft extracts 3-page Homeseva CCG invoice with wrapped narrations, buyer/consignee, transport & exact GST', () => {
+  const tally3PageText = `
+    Tax Invoice
+    Homeseva 2024-2025
+    Office No.1, Grandstand Trinity,
+    Mumbai Pune Bypass Rd., Jijai Nagar,
+    Near Chandani Chowk, Kothrud, Pune 411038
+    GSTIN/UIN: 27AAJFH4134K1Z8
+    State Name : Maharashtra, Code : 27
+    E-Mail : sales@homeseva.co.in
+    Consignee (Ship to)
+    Cisco Systems pvt ltd
+    05/1, P/17 phase 1, Rajiv Gandhi Infotech park,
+    Hinjewadi,Pimpri Chinchwad, P17, Phase 1, Rajiv
+    Gandhi Infotech Park, Hinjawadi, Pune,411057
+    State Name : Maharashtra, Code : 27
+    Buyer (Bill to)
+    SODEXO INDIA SERVICES PVT LTD
+    1st floor, Gemstar Commercial Complex,
+    Ramchandra Lane Extn, Kanchpada, Malad West,
+    Mumbai Suburban, Maharashtra, 400064
+    GSTIN/UIN : 27AAACR2547Q1ZW
+    State Name : Maharashtra, Code : 27
+    Invoice No.
+    26-27/CCG/410
+    Delivery Note
+    Reference No. & Date.
+    Buyer's Order No.
+    Dispatch Doc No.
+    Dc No -289
+    Dispatched through
+    Delivery Date -17/11/2026
+    Dated
+    8-Dec-26
+    Mode/Terms of Payment
+    Other References
+    Rent in Days -01
+    Dated
+    Delivery Note Date
+    Destination
+    Terms of Delivery
+    Event Date-18/11/26
+    Sl Particulars Amount HSN/SAC Quantity Rate per
+    No.
+    1 CCG Rental Charges 997319 260.00
+    Soup Turin 01nos @260 Per Nos X1day
+    2 CCG Rental Charges 997319 960.00
+    Soup Bowl and Saucer 120 Nos @8 Per Nos
+    X1day
+    3 CCG Rental Charges 997319 240.00
+    Soup Spoon 120 Nos @2 Per Nos X1day
+    4 CCG Rental Charges 997319 600.00
+    Heating Lamp 2 Nos @300per Nos X1day
+    5 CCG Rental Charges 997319 3,920.00
+    Chefing Dish Golden 14nos @280per Nos
+    X1day
+    6 CCG Rental Charges 997319 480.00
+    Bread Basket 06nos @80per Nos X1day
+    7 CCG Rental Charges 997319 320.00
+    Laddle 16nos @20per Nos X1day
+    8 CCG Rental Charges 997319 200.00
+    Tong 10nos @20 Per Nos X1day
+    9 CCG Rental Charges 997319 20.00
+    Soup Laddle Golden 01nos @20 Per Nos
+    X1day
+    10 CCG Rental Charges 997319 240.00
+    Platter 04nos @60per Nos X1day
+    continued ...
+    This is a Computer Generated Invoice
+    Tax Invoice(Page 2)
+    Homeseva 2024-2025
+    GSTIN/UIN: 27AAJFH4134K1Z8
+    Consignee (Ship to)
+    Cisco Systems pvt ltd
+    Sl Particulars Amount HSN/SAC Quantity Rate per
+    No.
+    11 CCG Rental Charges 997319 120.00
+    Raita Bowl 02nos @60 Per Nos X1day
+    12 CCG Rental Charges 997319 1,800.00
+    Monkey Bowl 450nos @4per Nos X1day
+    13 CCG Rental Charges 997319 675.00
+    Dinner Plate 150nos @4.5 Per Nos X1day
+    14 CCG Rental Charges 997319 300.00
+    Ap Fork 150nos @2 Per Nos X1day
+    15 CCG Rental Charges 997319 320.00
+    Ap Spoon 160nos @2 Per Nos X1day
+    16 CCG Rental Charges 997319 2,400.00
+    Riser Set 08nos @300per Nos X1day
+    17 CCG Rental Charges 997319 240.00
+    Cup with Saucer 30 Nos @8per Nos X1day
+    18 CCG Rental Charges 997319 900.00
+    Menu Name Tag Holder (Golden) 30 Nos
+    @30 Per Nos X1day
+    19 CCG Rental Charges 997319 2,080.00
+    Table with Table Cloth (Full) 08 Nos @260
+    Per Nos X1day
+    20 CCG Rental Charges 997319 880.00
+    Chafing Fuel 22nos @40 Per Nos X1day
+    continued ...
+    This is a Computer Generated Invoice
+    Tax Invoice(Page 3)
+    Homeseva 2024-2025
+    Sl Particulars Amount HSN/SAC Quantity Rate per
+    No.
+    21 CCG Rental Charges 997319 40.00
+    Round Ladle 02nos @20per Nos X1day
+    22 CCG Rental Charges 997319 260.00
+    Dessert Spoon 130 Nos @2per Nos X1day
+    23 CCG Rental Charges 997319 150.00
+    Ice-cream Pot 01 nos @150 per nos x1day
+    24 TRANSPORT CHARGES 996511 2,000.00
+    2 Way
+    CGST 1,746.45
+    SGST 1,746.45
+    Total ₹ 22,897.90
+    HSN/SAC Total Taxable CGST SGST/UTGST
+    Value Rate Amount Rate Amount Tax Amount
+    997319 3,132.90 17,405.00 9% 1,566.45 9% 1,566.45
+    996511 360.00 2,000.00 9% 180.00 9% 180.00
+  `;
+
+  const parsed = parseInvoiceTextToDraft(tally3PageText);
+  assert.equal(parsed.firm, 'homeseva');
+  assert.equal(parsed.invoice_number, '26-27/CCG/410');
+  assert.equal(parsed.issued_at, '2026-12-08');
+  assert.equal(parsed.delivery_date, '2026-11-17');
+  assert.equal(parsed.event_date, '2026-11-18');
+  assert.equal(parsed.rent_days, 1);
+  assert.equal(parsed.dispatch_doc_no, 'Dc No -289');
+
+  assert.equal(parsed.customer_name, 'SODEXO INDIA SERVICES PVT LTD');
+  assert.equal(parsed.customer_gstin, '27AAACR2547Q1ZW');
+  assert.ok(!parsed.customer_address?.includes('Invoice No'));
+  assert.equal(parsed.consignee_name, 'Cisco Systems pvt ltd');
+  assert.ok(parsed.consignee_address?.replace(/\s+/g, ' ').includes('Rajiv Gandhi Infotech Park, Hinjawadi, Pune,411057'));
+
+  assert.equal(parsed.lines?.length, 23);
+  assert.equal(parsed.lines?.[0]?.description, 'Soup Turin');
+  assert.equal(parsed.lines?.[0]?.quantity, 1);
+  assert.equal(parsed.lines?.[0]?.rate, 260);
+  assert.equal(parsed.lines?.[12]?.description, 'Dinner Plate');
+  assert.equal(parsed.lines?.[12]?.quantity, 150);
+  assert.equal(parsed.lines?.[12]?.rate, 4.5);
+  assert.equal(parsed.lines?.[12]?.amount, 675);
+  assert.equal(parsed.lines?.[17]?.description, 'Menu Name Tag Holder (Golden)');
+  assert.equal(parsed.lines?.[17]?.rate, 30);
+  assert.equal(parsed.lines?.[22]?.description, 'Ice-cream Pot');
+  assert.equal(parsed.lines?.[22]?.amount, 150);
+
+  assert.equal(parsed.rent_amount, 17405);
+  assert.equal(parsed.transport_charge, 2000);
+  assert.equal(parsed.tax_rate, 18);
+  assert.equal(parsed.tax_amount, 3492.9);
+  assert.equal(parsed.total_amount, 22897.9);
+});
+
+test('parseInvoiceTextToDraft handles horizontal pdf-parse columns & zero-space HSN joins', () => {
+  const horizontalText = `
+    Tax Invoice
+    Homeseva 2024-2025
+    GSTIN/UIN: 27AAJFH4134K1Z8
+    Invoice No. Dated
+    26-27/CCG/411 10-Dec-26
+    Dispatch Doc No. Delivery Note Date
+    Dc No -290
+    Other References
+    Rent in Days -02
+    Buyer (Bill to)
+    ROYAL CATERERS
+    Kothrud, Pune 411038
+    Sl Particulars HSN/SAC Amount
+    1CCG Rental Charges9973191,200.00
+    Chafing Dish 03nos @200 Per Nos X2day
+    2TRANSPORT CHARGES9965111,500.00
+    2 Way
+    Total ₹ 3,186.00
+  `;
+  const parsed = parseInvoiceTextToDraft(horizontalText);
+  assert.equal(parsed.invoice_number, '26-27/CCG/411');
+  assert.equal(parsed.issued_at, '2026-12-10');
+  assert.equal(parsed.dispatch_doc_no, 'Dc No -290');
+  assert.equal(parsed.rent_days, 2);
+  assert.equal(parsed.lines?.length, 1);
+  assert.equal(parsed.lines?.[0]?.description, 'Chafing Dish');
+  assert.equal(parsed.lines?.[0]?.quantity, 3);
+  assert.equal(parsed.lines?.[0]?.rate, 200);
+  assert.equal(parsed.lines?.[0]?.days, 2);
+  assert.equal(parsed.lines?.[0]?.amount, 1200);
+  assert.equal(parsed.transport_charge, 1500);
+  assert.equal(parsed.total_amount, 3186);
+});
+
+test('parseInvoiceTextToDraft extracts real pdf-parse split-line Tally CCG output (TAX INV-410) & 997319260.00 joins', () => {
+  const realPdfParseSample = `
+    Tax Invoice
+    Homeseva 2024-2025
+    GSTIN/UIN: 27AAJFH4134K1Z8
+    Consignee (Ship to)
+    Cisco Systems pvt ltd
+    05/1, P/17 phase 1, Rajiv Gandhi Infotech park,
+    Pune,411057
+    State Name    : Maharashtra, Code : 27
+    Buyer (Bill to)
+    SODEXO INDIA SERVICES PVT LTD
+    1st floor, Gemstar Commercial Complex,
+    Mumbai Suburban, Maharashtra, 400064
+    GSTIN/UIN    : 27AAACR2547Q1ZW
+    State Name    :Maharashtra, Code : 27
+    Invoice No.
+    26-27/CCG/410
+    Dispatch Doc No.
+    Dc No -289
+    Delivery Date -17/11/2026
+    Dated
+    8-Dec-26
+    Rent in Days -01
+    Event Date-18/11/26
+    Sl
+    ParticularsAmountperRateQuantityHSN/SAC
+    No.
+    1
+    CCG Rental Charges260.00
+    997319
+    Soup Turin 01nos @260 Per Nos X1day
+    2
+    CCG Rental Charges960.00
+    997319
+    Soup Bowl and Saucer 120 Nos @8 Per Nos
+    X1day
+    3
+    CCG Rental Charges675.00
+    997319
+    Dinner Plate 150nos @4.5 Per Nos X1day
+    continued ...
+    This is a Computer Generated Invoice
+    Tax Invoice(Page  2)
+    Homeseva 2024-2025
+    Sl
+    ParticularsAmountperRateQuantityHSN/SAC
+    No.
+    4
+    CCG Rental Charges900.00
+    997319
+    Menu Name Tag Holder (Golden) 30 Nos
+    @30 Per Nos X1day
+    5
+    TRANSPORT CHARGES2,000.00
+    996511
+    2 Way
+    CGST1,746.45
+    SGST1,746.45
+    Total
+    ₹ 5,658.10
+    HSN/SACTotalSGST/UTGSTCGSTTaxable
+    997319503.10251.559%251.559%2,795.00
+  `;
+  const parsed = parseInvoiceTextToDraft(realPdfParseSample);
+  assert.equal(parsed.firm, 'homeseva');
+  assert.equal(parsed.invoice_number, '26-27/CCG/410');
+  assert.equal(parsed.issued_at, '2026-12-08');
+  assert.equal(parsed.delivery_date, '2026-11-17');
+  assert.equal(parsed.event_date, '2026-11-18');
+  assert.equal(parsed.customer_name, 'SODEXO INDIA SERVICES PVT LTD');
+  assert.equal(parsed.consignee_name, 'Cisco Systems pvt ltd');
+  assert.equal(parsed.lines?.length, 4);
+  assert.equal(parsed.lines?.[0]?.description, 'Soup Turin');
+  assert.equal(parsed.lines?.[0]?.hsn_sac, '997319');
+  assert.equal(parsed.lines?.[0]?.amount, 260);
+  assert.equal(parsed.lines?.[2]?.description, 'Dinner Plate');
+  assert.equal(parsed.lines?.[2]?.rate, 4.5);
+  assert.equal(parsed.lines?.[3]?.description, 'Menu Name Tag Holder (Golden)');
+  assert.equal(parsed.transport_charge, 2000);
+  assert.equal(parsed.rent_amount, 2795);
+  assert.equal(parsed.tax_rate, 18);
+  assert.equal(parsed.total_amount, 5658.1);
+
+  // Also ensure 6-digit SAC + small amount join doesn't get greedily eaten as 8-digit HSN
+  const joinedSample = `
+    Tax Invoice
+    Homeseva 2024-2025
+    Invoice No.
+    26-27/CCG/412
+    Dated
+    10-Dec-26
+    Buyer (Bill to)
+    TAJ PUNE
+    Sl Particulars HSN/SAC Amount
+    1CCG Rental Charges997319260.00
+    Soup Turin 01nos @260 Per Nos X1day
+  `;
+  const joinedParsed = parseInvoiceTextToDraft(joinedSample);
+  assert.equal(joinedParsed.lines?.length, 1);
+  assert.equal(joinedParsed.lines?.[0]?.hsn_sac, '997319');
+  assert.equal(joinedParsed.lines?.[0]?.amount, 260);
+});
+
 console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) {
   process.exit(1);

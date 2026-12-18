@@ -1088,11 +1088,11 @@ export async function POST(req: NextRequest) {
                 description: l.description,
                 particulars: l.particulars || null,
                 hsnSac: l.hsn_sac || '997319',
-                quantity: l.quantity || 1,
-                rate: l.rate || 0,
+                quantity: Math.max(1, Math.round(Number(l.quantity) || 1)),
+                rate: Number(l.rate) || 0,
                 per: l.per || 'Nos',
-                days: l.days || 1,
-                amount: l.amount || 0,
+                days: Math.max(1, Math.round(Number(l.days) || 1)),
+                amount: Number(l.amount) || 0,
                 type: l.type || 'rent',
               })),
             });
@@ -1262,6 +1262,12 @@ export async function POST(req: NextRequest) {
     }
   } catch (err: any) {
     console.error('Error in POST /api/crockery-rental/sync:', err);
+    if (err?.code === 'P2002') {
+      return NextResponse.json(
+        { success: false, error: 'Duplicate record: an entry with this invoice or booking number already exists.' },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { success: false, error: err?.message || 'Database write error' },
       { status: 500 }

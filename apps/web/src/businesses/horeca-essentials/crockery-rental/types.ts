@@ -188,6 +188,7 @@ export interface Payment {
   id: string;
   booking_id: string;
   booking_number: string;
+  invoice_id?: string | undefined;
   customer_id: string;
   customer_name: string;
   amount: number;

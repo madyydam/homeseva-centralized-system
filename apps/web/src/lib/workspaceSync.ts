@@ -17,6 +17,7 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   private subscribers: Array<() => void> = [];
   private onlineHandler?: () => void;
   private visibilityHandler?: () => void;
+  private hasTriggeredInitialSync = false;
 
   constructor(businessSlug: string, storageKey: string, initialData: T, section: string = 'main') {
     this.businessSlug = businessSlug;
@@ -24,24 +25,40 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
     this.section = section;
     this.inMemoryCache = { ...initialData };
     this.hydrateFromStorage();
+  }
 
-    if (typeof window !== 'undefined') {
-      this.syncFromRemote();
+  private ensureLifecycleListeners() {
+    if (typeof window === 'undefined' || this.onlineHandler) return;
+    // Lifecycle Listener 1: Internet Reconnect Recovery
+    this.onlineHandler = () => {
+      if (this.subscribers.length === 0) return;
+      void this.pushToRemote();
+      void this.syncFromRemote();
+    };
+    window.addEventListener('online', this.onlineHandler);
 
-      // Lifecycle Listener 1: Internet Reconnect Recovery
-      this.onlineHandler = () => {
-        this.pushToRemote();
-        this.syncFromRemote();
-      };
-      window.addEventListener('online', this.onlineHandler);
+    // Lifecycle Listener 2: Mobile / Browser Visibility Recovery
+    this.visibilityHandler = () => {
+      if (
+        this.subscribers.length > 0 &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible'
+      ) {
+        void this.syncFromRemote();
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+  }
 
-      // Lifecycle Listener 2: Mobile / Browser Visibility Recovery
-      this.visibilityHandler = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          this.syncFromRemote();
-        }
-      };
-      document.addEventListener('visibilitychange', this.visibilityHandler);
+  private detachLifecycleListeners() {
+    if (typeof window === 'undefined') return;
+    if (this.onlineHandler) {
+      window.removeEventListener('online', this.onlineHandler);
+      this.onlineHandler = undefined;
+    }
+    if (this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = undefined;
     }
   }
 
@@ -51,8 +68,19 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
    */
   subscribe(callback: () => void): () => void {
     this.subscribers.push(callback);
+    if (typeof window !== 'undefined' && !this.isDestroyed) {
+      this.ensureLifecycleListeners();
+      if (!this.hasTriggeredInitialSync) {
+        this.hasTriggeredInitialSync = true;
+        void this.syncFromRemote();
+      }
+    }
     return () => {
       this.subscribers = this.subscribers.filter((cb) => cb !== callback);
+      if (this.subscribers.length === 0) {
+        this.detachLifecycleListeners();
+        this.hasTriggeredInitialSync = false;
+      }
     };
   }
 

@@ -701,6 +701,16 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       setFormError('Please enter invoice number.');
       return;
     }
+    const cleanInvNum = invoiceNumber.trim().toLowerCase();
+    const duplicateInv = invoices.find(
+      (existing) => existing.invoice_number.trim().toLowerCase() === cleanInvNum
+    );
+    if (duplicateInv) {
+      setFormError(
+        `Invoice #${duplicateInv.invoice_number} already exists (${duplicateInv.customer_name}). Please change the invoice number or delete the old bill first.`
+      );
+      return;
+    }
     if (lineItems.length === 0) {
       setFormError('Please add at least one product or custom item to the invoice.');
       return;
