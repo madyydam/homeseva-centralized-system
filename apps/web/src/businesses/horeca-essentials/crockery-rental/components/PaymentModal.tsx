@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useInventory } from '../InventoryContext';
 import { Booking, Invoice, Payment } from '../types';
 import { CreditCard, X, CheckCircle2, Printer, QrCode } from 'lucide-react';
@@ -31,6 +31,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('Final balance payment settlement');
   const [receiptSaved, setReceiptSaved] = useState(false);
+
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [onClose]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

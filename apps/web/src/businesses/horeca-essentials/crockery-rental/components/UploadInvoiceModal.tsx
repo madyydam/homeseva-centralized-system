@@ -79,6 +79,7 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
       setFile(e.dataTransfer.files[0]);
       setError(null);
       setExtractedData(null);
+      setParseMode(null);
     }
   };
 

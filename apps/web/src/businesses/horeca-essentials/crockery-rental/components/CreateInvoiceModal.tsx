@@ -13,6 +13,7 @@ import {
   buildLineFromCatalogItem,
   calculateInvoiceFinancials,
   canManagerOrOwnerAccess,
+  computeLineAmount,
   computeMergeRateDiff,
   filterCatalogItems,
   filterSavedCustomers,
@@ -256,15 +257,16 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     if (data.rent_days) setRentDays(data.rent_days);
 
     if (data.customer_name) setCustomerName(data.customer_name);
-    const matchedSavedCustomer = data.customer_name
-      ? customers.find(
-          (c) =>
-            c.name.trim().toLowerCase() === data.customer_name!.trim().toLowerCase() ||
-            (data.customer_gstin &&
-              c.gstin &&
-              c.gstin.trim().toUpperCase() === data.customer_gstin.trim().toUpperCase())
-        )
-      : undefined;
+    const trimmedCustName = (data.customer_name || '').trim().toLowerCase();
+    const trimmedCustGstin = (data.customer_gstin || '').trim().toUpperCase();
+    const matchedSavedCustomer =
+      trimmedCustName || trimmedCustGstin
+        ? customers.find(
+            (c) =>
+              (trimmedCustName && c.name.trim().toLowerCase() === trimmedCustName) ||
+              (trimmedCustGstin && c.gstin && c.gstin.trim().toUpperCase() === trimmedCustGstin)
+          )
+        : undefined;
     setSelectedCustomerId(matchedSavedCustomer?.id || '');
     if (data.customer_phone) {
       setCustomerPhone(data.customer_phone);
@@ -308,26 +310,40 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     if (typeof data.advance_paid === 'number') setAdvancePaid(data.advance_paid);
 
     if (data.lines && data.lines.length > 0) {
+      const catalogByName = new Map<string, Item>();
+      for (const it of items) {
+        const key = it.name.trim().toLowerCase();
+        if (key && !catalogByName.has(key)) {
+          catalogByName.set(key, it);
+        }
+      }
+      const lineBaseTs = Date.now();
       setLineItems(
         data.lines.map((l, idx) => {
-          const matchedCatalog = items.find(
-            (it) => it.name.trim().toLowerCase() === (l.description || '').trim().toLowerCase()
-          );
+          const descText = (l.description || 'Rental Item').trim() || 'Rental Item';
+          const matchedCatalog = catalogByName.get(descText.toLowerCase());
+          const qty = l.quantity ?? 1;
+          const rate = l.rate ?? 0;
+          const days = l.days ?? 1;
+          const computedAmt = computeLineAmount(qty, rate, days);
           return {
-            id: l.id || `item-${Date.now()}-${idx + 1}`,
-            description: l.description || 'Rental Item',
-            particulars: l.particulars || l.description || 'Rental Item',
+            id: l.id || `item-${lineBaseTs}-${idx + 1}`,
+            description: descText,
+            particulars: l.particulars || descText,
             hsn_sac: resolveLineHsnSac({
               hsn_sac: l.hsn_sac || RENTAL_SAC_CODE,
               type: (l.type as EditableInvoiceLine['type']) || 'rent',
-              description: l.description || 'Rental Item',
-              particulars: l.particulars || l.description || 'Rental Item',
+              description: descText,
+              particulars: l.particulars || descText,
             }),
-            quantity: l.quantity || 1,
-            rate: l.rate || 0,
+            quantity: qty,
+            rate,
             per: l.per || 'Nos',
-            days: l.days || 1,
-            amount: l.amount || (l.quantity || 1) * (l.rate || 0),
+            days,
+            amount:
+              l.amount !== undefined && l.amount !== null && Number.isFinite(Number(l.amount))
+                ? Number(l.amount)
+                : computedAmt,
             type: (l.type as EditableInvoiceLine['type']) || 'rent',
             isCustom: !matchedCatalog,
             catalogItemId: matchedCatalog?.id,
@@ -346,6 +362,16 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialData]);
+
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isSubmittingInvoice && !showUploadModal) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isSubmittingInvoice, showUploadModal, onClose]);
 
   // When firm is selected, initialize invoice numbering pattern
   const handleSelectFirm = (firm: InvoiceFirm) => {
@@ -886,24 +912,30 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       lines: finalLines,
     };
 
-    if (saveRatesToCustomerCard && effectiveCustomerId && canCustomizeOrEditItems && rateSyncDiff.effectiveRates.length > 0) {
+    try {
+      if (saveRatesToCustomerCard && effectiveCustomerId && canCustomizeOrEditItems && rateSyncDiff.effectiveRates.length > 0) {
+        setIsSubmittingInvoice(true);
+        const rateRes = await saveCustomerRates(effectiveCustomerId, rateSyncDiff.effectiveRates, 'merge');
+        if (!rateRes.ok) {
+          setFormError(rateRes.error || 'Failed to update customer Rate Card. Invoice not saved yet.');
+          return;
+        }
+      }
+
+      saveStartedRef.current = true;
       setIsSubmittingInvoice(true);
-      const rateRes = await saveCustomerRates(effectiveCustomerId, rateSyncDiff.effectiveRates, 'merge');
-      setIsSubmittingInvoice(false);
-      if (!rateRes.ok) {
-        setFormError(rateRes.error || 'Failed to update customer Rate Card. Invoice not saved yet.');
+      const saveRes = await createInvoiceAsync(created);
+      if (!saveRes.ok) {
+        saveStartedRef.current = false;
+        setFormError(saveRes.error || 'Failed to save invoice to server. Please check and retry.');
         return;
       }
-    }
-
-    saveStartedRef.current = true;
-    setIsSubmittingInvoice(true);
-    const saveRes = await createInvoiceAsync(created);
-    setIsSubmittingInvoice(false);
-    if (!saveRes.ok) {
+    } catch (err: any) {
       saveStartedRef.current = false;
-      setFormError(saveRes.error || 'Failed to save invoice to server. Please check and retry.');
+      setFormError(err?.message || 'Unexpected error while saving invoice. Please retry.');
       return;
+    } finally {
+      setIsSubmittingInvoice(false);
     }
 
     const shouldAutoSaveBuyer =

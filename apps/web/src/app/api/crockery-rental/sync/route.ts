@@ -1000,6 +1000,12 @@ export async function POST(req: NextRequest) {
           );
         }
         const safeRentDays = Math.max(1, Math.round(Number(inv.rent_days) || 1));
+        const parsedIssuedAt = inv.issued_at ? new Date(inv.issued_at) : new Date();
+        const safeIssuedAt = Number.isNaN(parsedIssuedAt.getTime()) ? new Date() : parsedIssuedAt;
+        const cleanFinancialYear =
+          typeof inv.financial_year === 'string' && inv.financial_year.trim()
+            ? inv.financial_year.trim()
+            : '2026-27';
         const savedInvoice = await prisma.$transaction(async (tx) => {
           const validBooking =
             inv.booking_id && !inv.booking_id.startsWith('direct-')
@@ -1017,7 +1023,7 @@ export async function POST(req: NextRequest) {
               businessId: canonicalBizId,
               firm: inv.firm || 'someshwar',
               invoiceNumber: cleanInvNumber,
-              financialYear: inv.financial_year || '2026-27',
+              financialYear: cleanFinancialYear,
               bookingId: resolvedBookingId,
               bookingNumber: inv.booking_number || 'DIRECT',
               customerName: cleanCustomerName,
@@ -1045,13 +1051,14 @@ export async function POST(req: NextRequest) {
               advancePaid: Number(inv.advance_paid) || 0,
               balanceDue: Number(inv.balance_due) || 0,
               status: inv.status || 'draft',
-              issuedAt: inv.issued_at ? new Date(inv.issued_at) : new Date(),
+              issuedAt: safeIssuedAt,
               issuedBy: inv.issued_by || 'Billing Staff',
               remarks: inv.remarks || null,
             },
             update: {
               firm: inv.firm || 'someshwar',
               invoiceNumber: cleanInvNumber,
+              financialYear: cleanFinancialYear,
               bookingId: resolvedBookingId,
               bookingNumber: inv.booking_number || 'DIRECT',
               customerName: cleanCustomerName,
@@ -1079,6 +1086,7 @@ export async function POST(req: NextRequest) {
               advancePaid: Number(inv.advance_paid) || 0,
               balanceDue: Number(inv.balance_due) || 0,
               status: inv.status || 'draft',
+              issuedAt: safeIssuedAt,
               issuedBy: inv.issued_by || 'Billing Staff',
               remarks: inv.remarks || null,
             },
