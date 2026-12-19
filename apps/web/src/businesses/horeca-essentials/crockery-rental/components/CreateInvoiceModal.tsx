@@ -365,13 +365,13 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !isSubmittingInvoice && !showUploadModal) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isSubmittingInvoice && !showUploadScanner) {
         onClose();
       }
     };
     document.addEventListener('keydown', handleEsc);
     return () => document.removeEventListener('keydown', handleEsc);
-  }, [isSubmittingInvoice, showUploadModal, onClose]);
+  }, [isSubmittingInvoice, showUploadScanner, onClose]);
 
   // When firm is selected, initialize invoice numbering pattern
   const handleSelectFirm = (firm: InvoiceFirm) => {

@@ -53,6 +53,8 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
     if (!isOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !loading) {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
