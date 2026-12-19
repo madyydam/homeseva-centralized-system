@@ -138,6 +138,7 @@ function extractCustomerSection(lines: string[], startLabel: RegExp, stopPattern
     }
     if (/^gstin\/?uin/i.test(line) || /^gst\s*-/i.test(line)) continue;
     if (/^state name\s*:/i.test(line)) continue;
+    if (/^(?:e-?mail|pan|cin)\s*:/i.test(line)) continue;
 
     const phoneMatch = line.match(/(?:phone|mob|mobile|tel|contact)\s*:?\s*([+\d\s\-]{8,16})/i);
     if (phoneMatch) {
@@ -314,11 +315,11 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
       flushPendingTallyRow();
       break;
     }
-    if (/^(cgst|sgst|igst)(?:\b|\d)/i.test(line)) {
+    if (/^(?:(?:output|input|add|less)\s*[:\-]?\s*)?(?:cgst|sgst|igst)(?:\b|\d)/i.test(line)) {
       flushPendingTallyRow();
       continue;
     }
-    if (/^(sl\.?|no\.?|rate|amount|days|quantity|hsn\/sac|per day)$/i.test(line)) {
+    if (/^(?:round[\s-]*off|sl\.?|no\.?|rate|amount|days|quantity|hsn\/sac|per day)$/i.test(line)) {
       continue;
     }
 
@@ -338,7 +339,7 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
           break;
         }
       }
-      if (/^[A-Za-z][A-Za-z\s&/\-()]*?[A-Za-z)]\s*₹?\s*[\d,]+\.\d{2}$/.test(nextNonEmpty)) {
+      if (/^[A-Za-z][A-Za-z0-9\s&/\-().]*?[A-Za-z).]\s*₹?\s*[\d,]+\.\d{2}$/.test(nextNonEmpty)) {
         flushPendingTallyRow();
         pendingDesc = '';
         continue;
@@ -399,7 +400,7 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
     const tallySplitLineMatch =
       !tallyHsnFirstMatch && !tallyAmtFirstMatch && startIdx > 0
         ? normalizedRowLine.match(
-            /^(?:(\d{1,3})\s+)?([A-Za-z][A-Za-z\s&/\-()]*?[A-Za-z)])\s*₹?\s*([\d,]+\.\d{2})$/
+            /^(?:(\d{1,3})\s+)?([A-Za-z][A-Za-z0-9\s&/\-().]*?[A-Za-z).])\s*₹?\s*([\d,]+\.\d{2})$/
           )
         : null;
 
@@ -411,7 +412,7 @@ function parseTableRowsFromLines(rawLines: string[], firm: InvoiceFirm, defaultD
           ? tallyAmtFirstMatch[2]
           : tallySplitLineMatch![2]
       )!.trim();
-      if (!/^(cgst|sgst|igst|gst|total|sub[\s-]*total|grand total|round off|amount|tax)/i.test(candidateTitle)) {
+      if (!/^(?:(?:output|input|add|less)\s*[:\-]?\s*)?(cgst|sgst|igst|gst|total|sub[\s-]*total|grand total|round[\s-]*off|amount|tax)/i.test(candidateTitle)) {
         flushPendingTallyRow();
         pendingDesc = '';
         const hsn = tallyHsnFirstMatch
@@ -632,6 +633,14 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
   const { lines: parsedLines, transportCharge } = parseTableRowsFromLines(lines, firm, rentDays);
 
   // Tax & Totals
+  const rentAmount = round2(parsedLines.reduce((acc, l) => acc + (Number(l.amount) || 0), 0));
+  const subtotal = Math.max(0, round2(rentAmount + transportCharge));
+
+  const printedTotalMatch = normalized.match(
+    /(?:^|\n)\s*(?:Grand Total|TOTAL)\s*[:\-]?\s*\n?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?/i
+  );
+  const printedTotal = printedTotalMatch ? round2(cleanNum(printedTotalMatch[1])) : 0;
+
   let taxRate = 18;
   const gstPctMatch = normalized.match(/GST\s*@\s*(\d+(?:\.\d+)?)\s*%/i);
   if (gstPctMatch) {
@@ -643,19 +652,20 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
     if (cgstPctMatch) {
       const half = cleanNum(cgstPctMatch[1]);
       if (half > 0) taxRate = half * 2;
+    } else if (
+      !/\b(?:cgst|sgst|igst)\b/i.test(normalized) &&
+      subtotal > 0 &&
+      printedTotal > 0 &&
+      Math.abs(printedTotal - subtotal) <= 1
+    ) {
+      taxRate = 0;
     }
   }
 
-  const rentAmount = round2(parsedLines.reduce((acc, l) => acc + (Number(l.amount) || 0), 0));
-  const subtotal = Math.max(0, round2(rentAmount + transportCharge));
   const taxAmount = taxRate > 0 ? round2((subtotal * taxRate) / 100) : 0;
   const computedTotal = round2(subtotal + taxAmount);
 
   // Use printed Total / Grand Total when items couldn't be parsed, or match printed total
-  const printedTotalMatch = normalized.match(
-    /(?:^|\n)\s*(?:Grand Total|TOTAL)\s*[:\-]?\s*\n?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?/i
-  );
-  const printedTotal = printedTotalMatch ? round2(cleanNum(printedTotalMatch[1])) : 0;
   const totalAmount = parsedLines.length > 0 ? computedTotal : printedTotal;
 
   // Return date fallback

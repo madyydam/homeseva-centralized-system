@@ -75,7 +75,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
   initialBookingId,
   initialData,
 }) => {
-  const { bookings, items, invoices, customers, customerRates, saveCustomerRates, addCustomer, createInvoice, role } = useInventory();
+  const { bookings, items, invoices, customers, customerRates, saveCustomerRates, addCustomer, createInvoiceAsync, role } = useInventory();
   const canCustomizeOrEditItems = canManagerOrOwnerAccess(role);
 
   // Step state: 1 = Firm Selection, 2 = Form Details
@@ -256,9 +256,29 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     if (data.rent_days) setRentDays(data.rent_days);
 
     if (data.customer_name) setCustomerName(data.customer_name);
-    if (data.customer_phone !== undefined) setCustomerPhone(data.customer_phone || '');
+    const matchedSavedCustomer = data.customer_name
+      ? customers.find(
+          (c) =>
+            c.name.trim().toLowerCase() === data.customer_name!.trim().toLowerCase() ||
+            (data.customer_gstin &&
+              c.gstin &&
+              c.gstin.trim().toUpperCase() === data.customer_gstin.trim().toUpperCase())
+        )
+      : undefined;
+    setSelectedCustomerId(matchedSavedCustomer?.id || '');
+    if (data.customer_phone) {
+      setCustomerPhone(data.customer_phone);
+    } else if (matchedSavedCustomer?.phone) {
+      setCustomerPhone(matchedSavedCustomer.phone);
+    } else if (data.customer_phone !== undefined) {
+      setCustomerPhone('');
+    }
     if (data.customer_address) setCustomerAddress(data.customer_address);
-    if (data.customer_gstin) setCustomerGstin(data.customer_gstin);
+    if (data.customer_gstin) {
+      setCustomerGstin(data.customer_gstin);
+    } else if (matchedSavedCustomer?.gstin) {
+      setCustomerGstin(matchedSavedCustomer.gstin);
+    }
 
     const hasSeparateConsignee = Boolean(
       (data.consignee_name && data.consignee_name.trim() !== (data.customer_name || '').trim()) ||
@@ -877,7 +897,14 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     }
 
     saveStartedRef.current = true;
-    createInvoice(created);
+    setIsSubmittingInvoice(true);
+    const saveRes = await createInvoiceAsync(created);
+    setIsSubmittingInvoice(false);
+    if (!saveRes.ok) {
+      saveStartedRef.current = false;
+      setFormError(saveRes.error || 'Failed to save invoice to server. Please check and retry.');
+      return;
+    }
 
     const shouldAutoSaveBuyer =
       saveBuyerToCustomers &&
@@ -1823,6 +1850,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       <input
                         type="number"
                         min="0"
+                        step="any"
                         value={customQty}
                         onChange={(e) => setCustomQty(Math.max(0, Number(e.target.value) || 0))}
                         onKeyDown={(e) => {
@@ -1842,7 +1870,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       <input
                         type="number"
                         min="0"
-                        step="0.5"
+                        step="any"
                         value={customRate}
                         onChange={(e) => setCustomRate(Math.max(0, Number(e.target.value) || 0))}
                         onKeyDown={(e) => {
@@ -1988,6 +2016,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                             <input
                               type="number"
                               min="0"
+                              step="any"
                               value={item.quantity}
                               onChange={(e) =>
                                 handleUpdateItemRow(item.id, { quantity: Math.max(0, Number(e.target.value) || 0) })
@@ -2004,7 +2033,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                             <input
                               type="number"
                               min="0"
-                              step="0.5"
+                              step="any"
                               value={item.rate}
                               readOnly={!canCustomizeOrEditItems}
                               onChange={(e) => {
@@ -2197,7 +2226,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                                 <input
                                   type="number"
                                   min="0"
-                                  step="0.5"
+                                  step="any"
                                   value={item.rate}
                                   onChange={(e) =>
                                     handleUpdateItemRow(item.id, { rate: Math.max(0, Number(e.target.value) || 0) })
@@ -2266,6 +2295,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                     <input
                       type="number"
                       min="0"
+                      step="any"
                       value={transportCharge}
                       onChange={(e) => setTransportCharge(Number(e.target.value) || 0)}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold"
@@ -2279,6 +2309,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                     <input
                       type="number"
                       min="0"
+                      step="any"
                       value={effectiveDamageAmount}
                       onChange={(e) => setDamageAmount(Number(e.target.value) || 0)}
                       disabled={damageRows.length > 0}
@@ -2298,6 +2329,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                     <input
                       type="number"
                       min="0"
+                      step="any"
                       value={discountAmount}
                       onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold text-rose-600"
@@ -2311,6 +2343,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                     <input
                       type="number"
                       min="0"
+                      step="any"
                       value={advancePaid}
                       onChange={(e) => setAdvancePaid(Number(e.target.value) || 0)}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold text-emerald-600"
@@ -2421,6 +2454,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                                 <input
                                   type="number"
                                   min="0"
+                                  step="any"
                                   value={row.rate}
                                   onChange={(e) =>
                                     handleUpdateDamageRow(row.rowId, {

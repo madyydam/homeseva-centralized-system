@@ -1296,6 +1296,84 @@ test('parseInvoiceTextToDraft extracts real pdf-parse split-line Tally CCG outpu
   assert.equal(joinedParsed.lines?.length, 1);
   assert.equal(joinedParsed.lines?.[0]?.hsn_sac, '997319');
   assert.equal(joinedParsed.lines?.[0]?.amount, 260);
+
+  // 0% GST / non-tax bill detection + Output CGST / Round Off exclusion + E-Mail stripping
+  const zeroTaxSample = `
+    Tax Invoice
+    Homeseva 2024-2025
+    Invoice No.
+    26-27/CCG/499
+    Dated
+    12-Dec-26
+    Buyer (Bill to)
+    MARRIOTT PUNE
+    Koregaon Park, Pune
+    E-Mail : accounts@marriott.com
+    Sl Particulars Amount
+    1 CCG Rental Charges 1,000.00
+    Dinner Plate 100 Nos @10 Per Nos X1day
+    Total ₹ 1,000.00
+  `;
+  const zeroTaxParsed = parseInvoiceTextToDraft(zeroTaxSample);
+  assert.equal(zeroTaxParsed.tax_rate, 0);
+  assert.equal(zeroTaxParsed.tax_amount, 0);
+  assert.equal(zeroTaxParsed.total_amount, 1000);
+  assert.equal(zeroTaxParsed.customer_address, 'Koregaon Park, Pune');
+
+  const prefixedTaxSample = `
+    Tax Invoice
+    Homeseva 2024-2025
+    Invoice No.
+    26-27/CCG/500
+    Sl Particulars HSN/SAC Amount
+    1 CCG Rental Charges 997319 500.00
+    Bowl 50 Nos @10 Per Nos X1day
+    Output CGST 45.00
+    Output SGST 45.00
+    Round Off 0.00
+    Total ₹ 590.00
+  `;
+  const prefixedTaxParsed = parseInvoiceTextToDraft(prefixedTaxSample);
+  assert.equal(prefixedTaxParsed.lines?.length, 1);
+  assert.equal(prefixedTaxParsed.rent_amount, 500);
+});
+
+test('Upload reset, step=any decimal safety, async DB save, zero-tax templates & sync delete/payment guards', () => {
+  const uploadSrc = readFileSync(
+    path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/UploadInvoiceModal.tsx'),
+    'utf8'
+  );
+  const createSrc = readFileSync(
+    path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/CreateInvoiceModal.tsx'),
+    'utf8'
+  );
+  const syncSrc = readFileSync(
+    path.join(repoRoot, 'apps/web/src/app/api/crockery-rental/sync/route.ts'),
+    'utf8'
+  );
+  const hsTplSrc = readFileSync(
+    path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/HomesevaInvoiceTemplate.tsx'),
+    'utf8'
+  );
+  const somTplSrc = readFileSync(
+    path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/SomeshwarInvoiceTemplate.tsx'),
+    'utf8'
+  );
+
+  assert.match(uploadSrc, /e\.target\.value\s*=\s*''/);
+  assert.match(uploadSrc, /if\s*\(!isOpen\)\s*\{[\s\S]*setExtractedData\(null\)/);
+  assert.match(uploadSrc, /res\.text\(\)/);
+
+  assert.ok(!/step="0\.5"/.test(createSrc), 'CreateInvoiceModal must not use step="0.5" that blocks decimal rates');
+  assert.match(createSrc, /createInvoiceAsync\(created\)/);
+  assert.match(createSrc, /setSelectedCustomerId\(matchedSavedCustomer\?\.id \|\| ''\)/);
+
+  assert.match(syncSrc, /case 'delete_invoice':[\s\S]*isManagerOrOwnerAuthorized\(\)/);
+  assert.match(syncSrc, /case 'delete_invoice':[\s\S]*businessId:\s*bizWhere/);
+  assert.match(syncSrc, /case 'record_payment':[\s\S]*crockeryPayment\.upsert\(/);
+
+  assert.ok(!/Number\(invoice\.tax_rate\)\s*\|\|\s*18/.test(hsTplSrc));
+  assert.ok(!/invoice\.tax_rate\s*\|\|\s*18/.test(somTplSrc));
 });
 
 console.log(`\nResults: ${passed} passed, ${failed} failed\n`);

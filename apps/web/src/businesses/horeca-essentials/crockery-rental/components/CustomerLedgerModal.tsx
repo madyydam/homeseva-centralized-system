@@ -65,7 +65,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
   onClose,
   onSelectInvoice,
 }) => {
-  const { invoices, payments, bookings, profile, role, recordPayment } = useInventory();
+  const { invoices, payments, bookings, profile, role, recordPayment, syncError } = useInventory();
 
   const [periodPreset, setPeriodPreset] = useState<LedgerPeriodPreset>('all');
   const [fromDate, setFromDate] = useState<string>('');
@@ -471,6 +471,13 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {syncError && (
+          <div className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 shrink-0">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Database Sync Warning: {syncError}</span>
+          </div>
+        )}
 
         {statusNotice && (
           <div className="flex items-center gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">

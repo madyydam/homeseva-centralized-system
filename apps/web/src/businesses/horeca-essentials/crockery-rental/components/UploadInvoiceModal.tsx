@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -35,14 +35,41 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!isOpen) {
+      setFile(null);
+      setLoading(false);
+      setStatusMessage('');
+      setError(null);
+      setExtractedData(null);
+      setParseMode(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isOpen, loading, onClose]);
+
   if (!isOpen) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
+    e.target.value = '';
     if (selected) {
       setFile(selected);
       setError(null);
       setExtractedData(null);
+      setParseMode(null);
     }
   };
 
@@ -104,18 +131,24 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
         body: formData,
       });
 
-      const json = await res.json();
-
-      if (!res.ok) {
-        throw new Error(json.error || 'Failed to parse invoice');
+      const rawBody = await res.text();
+      let json: any = null;
+      try {
+        json = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        json = null;
       }
 
-      if (json.success && json.data) {
+      if (!res.ok) {
+        throw new Error(json?.error || `Failed to parse invoice (HTTP ${res.status})`);
+      }
+
+      if (json?.success && json.data) {
         setExtractedData(json.data);
         setParseMode(json.mode || null);
         setStatusMessage('Extraction completed!');
       } else {
-        throw new Error(json.error || 'Could not extract data from this invoice.');
+        throw new Error(json?.error || 'Could not extract data from this invoice.');
       }
     } catch (err: any) {
       console.error('Invoice scan failed:', err);
@@ -127,7 +160,13 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
 
   const handleApplyData = () => {
     if (extractedData) {
-      onInvoiceExtracted(extractedData);
+      const payload = extractedData;
+      setExtractedData(null);
+      setFile(null);
+      setParseMode(null);
+      setError(null);
+      setStatusMessage('');
+      onInvoiceExtracted(payload);
       onClose();
     }
   };
@@ -292,13 +331,20 @@ export const UploadInvoiceModal: React.FC<UploadInvoiceModalProps> = ({
                   <div className="text-xs font-bold text-emerald-600 font-mono">
                     ₹{(extractedData.total_amount || 0).toLocaleString('en-IN')}
                   </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Rent: ₹{(extractedData.rent_amount || 0).toLocaleString('en-IN')}
+                    {(extractedData.transport_charge || 0) > 0
+                      ? ` • Tpt: ₹${extractedData.transport_charge!.toLocaleString('en-IN')}`
+                      : ''}
+                    {(extractedData.tax_amount || 0) > 0
+                      ? ` • GST: ₹${extractedData.tax_amount!.toLocaleString('en-IN')}`
+                      : ''}
+                  </div>
                   {extractedData.advance_paid ? (
                     <div className="text-[11px] text-muted-foreground">
                       Adv: ₹{extractedData.advance_paid.toLocaleString('en-IN')}
                     </div>
-                  ) : (
-                    <div className="text-[11px] text-muted-foreground">No advance</div>
-                  )}
+                  ) : null}
                 </div>
               </div>
 

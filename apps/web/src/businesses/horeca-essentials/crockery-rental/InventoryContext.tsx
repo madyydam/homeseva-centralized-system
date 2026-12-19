@@ -78,6 +78,7 @@ interface InventoryContextType {
     firm?: 'someshwar' | 'homeseva'
   ) => Invoice;
   createInvoice: (invoice: Invoice) => Invoice;
+  createInvoiceAsync: (invoice: Invoice) => Promise<{ ok: boolean; invoice: Invoice; error?: string }>;
   updateInvoice: (id: string, updates: Partial<Invoice>) => void;
   deleteInvoice: (id: string) => void;
   recordPayment: (payment: Omit<Payment, 'id'>) => void;
@@ -900,6 +901,21 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     return inv;
   };
 
+  const createInvoiceAsync = async (
+    inv: Invoice
+  ): Promise<{ ok: boolean; invoice: Invoice; error?: string }> => {
+    const res = await syncToPostgres('upsert_invoice', inv);
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to save invoice to PostgreSQL';
+      setSyncError(errMsg);
+      return { ok: false, invoice: inv, error: errMsg };
+    }
+    setSyncError(null);
+    const next = [inv, ...invoicesRef.current.filter((i) => i.id !== inv.id)];
+    saveInvoices(next);
+    return { ok: true, invoice: inv };
+  };
+
   const updateInvoice = (id: string, updates: Partial<Invoice>) => {
     const currentInvoices = invoicesRef.current;
     const existing = currentInvoices.find((i) => i.id === id);
@@ -1376,6 +1392,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       returnBooking,
       generateInvoice,
       createInvoice,
+      createInvoiceAsync,
       updateInvoice,
       deleteInvoice,
       recordPayment,

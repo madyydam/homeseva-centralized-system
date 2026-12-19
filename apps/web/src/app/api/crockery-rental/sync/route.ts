@@ -990,6 +990,16 @@ export async function POST(req: NextRequest) {
       // 4. Upsert Invoice (including invoice lines atomically)
       case 'upsert_invoice': {
         const inv: Invoice = payload;
+        const cleanId = typeof inv.id === 'string' ? inv.id.trim() : '';
+        const cleanInvNumber = typeof inv.invoice_number === 'string' ? inv.invoice_number.trim() : '';
+        const cleanCustomerName = typeof inv.customer_name === 'string' ? inv.customer_name.trim() : '';
+        if (!cleanId || !cleanInvNumber || !cleanCustomerName) {
+          return NextResponse.json(
+            { success: false, error: 'Invoice id, invoice_number, and customer_name are required.' },
+            { status: 400 }
+          );
+        }
+        const safeRentDays = Math.max(1, Math.round(Number(inv.rent_days) || 1));
         const savedInvoice = await prisma.$transaction(async (tx) => {
           const validBooking =
             inv.booking_id && !inv.booking_id.startsWith('direct-')
@@ -1001,16 +1011,16 @@ export async function POST(req: NextRequest) {
           const resolvedBookingId = validBooking ? validBooking.id : null;
 
           const i = await tx.crockeryInvoice.upsert({
-            where: { id: inv.id },
+            where: { id: cleanId },
             create: {
-              id: inv.id,
+              id: cleanId,
               businessId: canonicalBizId,
               firm: inv.firm || 'someshwar',
-              invoiceNumber: inv.invoice_number,
+              invoiceNumber: cleanInvNumber,
               financialYear: inv.financial_year || '2026-27',
               bookingId: resolvedBookingId,
               bookingNumber: inv.booking_number || 'DIRECT',
-              customerName: inv.customer_name,
+              customerName: cleanCustomerName,
               customerPhone: inv.customer_phone || '',
               customerAddress: inv.customer_address || '',
               customerGstin: inv.customer_gstin || null,
@@ -1019,21 +1029,21 @@ export async function POST(req: NextRequest) {
               consigneeGstin: inv.consignee_gstin || null,
               deliveryNote: inv.delivery_note || null,
               dispatchDocNo: inv.dispatch_doc_no || null,
-              deliveryDate: inv.delivery_date,
-              returnDate: inv.return_date,
+              deliveryDate: inv.delivery_date || '',
+              returnDate: inv.return_date || '',
               eventDate: inv.event_date || null,
-              rentDays: inv.rent_days || 1,
-              rentAmount: inv.rent_amount || 0,
-              transportCharge: inv.transport_charge || 0,
-              damageAmount: inv.damage_amount || 0,
-              lateFee: inv.late_fee || 0,
-              discount: inv.discount || 0,
-              roundOff: inv.round_off || 0,
-              taxAmount: inv.tax_amount || 0,
-              taxRate: inv.tax_rate || 0,
-              totalAmount: inv.total_amount || 0,
-              advancePaid: inv.advance_paid || 0,
-              balanceDue: inv.balance_due || 0,
+              rentDays: safeRentDays,
+              rentAmount: Number(inv.rent_amount) || 0,
+              transportCharge: Number(inv.transport_charge) || 0,
+              damageAmount: Number(inv.damage_amount) || 0,
+              lateFee: Number(inv.late_fee) || 0,
+              discount: Number(inv.discount) || 0,
+              roundOff: Number(inv.round_off) || 0,
+              taxAmount: Number(inv.tax_amount) || 0,
+              taxRate: Number(inv.tax_rate) || 0,
+              totalAmount: Number(inv.total_amount) || 0,
+              advancePaid: Number(inv.advance_paid) || 0,
+              balanceDue: Number(inv.balance_due) || 0,
               status: inv.status || 'draft',
               issuedAt: inv.issued_at ? new Date(inv.issued_at) : new Date(),
               issuedBy: inv.issued_by || 'Billing Staff',
@@ -1041,10 +1051,10 @@ export async function POST(req: NextRequest) {
             },
             update: {
               firm: inv.firm || 'someshwar',
-              invoiceNumber: inv.invoice_number,
+              invoiceNumber: cleanInvNumber,
               bookingId: resolvedBookingId,
               bookingNumber: inv.booking_number || 'DIRECT',
-              customerName: inv.customer_name,
+              customerName: cleanCustomerName,
               customerPhone: inv.customer_phone || '',
               customerAddress: inv.customer_address || '',
               customerGstin: inv.customer_gstin || null,
@@ -1053,38 +1063,38 @@ export async function POST(req: NextRequest) {
               consigneeGstin: inv.consignee_gstin || null,
               deliveryNote: inv.delivery_note || null,
               dispatchDocNo: inv.dispatch_doc_no || null,
-              deliveryDate: inv.delivery_date,
-              returnDate: inv.return_date,
+              deliveryDate: inv.delivery_date || '',
+              returnDate: inv.return_date || '',
               eventDate: inv.event_date || null,
-              rentDays: inv.rent_days,
-              rentAmount: inv.rent_amount,
-              transportCharge: inv.transport_charge,
-              damageAmount: inv.damage_amount,
-              lateFee: inv.late_fee,
-              discount: inv.discount,
-              roundOff: inv.round_off || 0,
-              taxAmount: inv.tax_amount,
-              taxRate: inv.tax_rate,
-              totalAmount: inv.total_amount,
-              advancePaid: inv.advance_paid,
-              balanceDue: inv.balance_due,
-              status: inv.status,
-              issuedBy: inv.issued_by,
+              rentDays: safeRentDays,
+              rentAmount: Number(inv.rent_amount) || 0,
+              transportCharge: Number(inv.transport_charge) || 0,
+              damageAmount: Number(inv.damage_amount) || 0,
+              lateFee: Number(inv.late_fee) || 0,
+              discount: Number(inv.discount) || 0,
+              roundOff: Number(inv.round_off) || 0,
+              taxAmount: Number(inv.tax_amount) || 0,
+              taxRate: Number(inv.tax_rate) || 0,
+              totalAmount: Number(inv.total_amount) || 0,
+              advancePaid: Number(inv.advance_paid) || 0,
+              balanceDue: Number(inv.balance_due) || 0,
+              status: inv.status || 'draft',
+              issuedBy: inv.issued_by || 'Billing Staff',
               remarks: inv.remarks || null,
             },
           });
 
           // Sync lines atomically
           await tx.crockeryInvoiceLine.deleteMany({
-            where: { invoiceId: inv.id },
+            where: { invoiceId: cleanId },
           });
 
           if (Array.isArray(inv.lines) && inv.lines.length > 0) {
             await tx.crockeryInvoiceLine.createMany({
               data: inv.lines.map((l, index) => ({
-                id: l.id || `il-${inv.id}-${index}`,
+                id: l.id || `il-${cleanId}-${index}`,
                 businessId: canonicalBizId,
-                invoiceId: inv.id,
+                invoiceId: cleanId,
                 description: l.description,
                 particulars: l.particulars || null,
                 hsnSac: l.hsn_sac || '997319',
@@ -1104,14 +1114,20 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, invoiceId: savedInvoice.id });
       }
 
-      // 4b. Delete Invoice
+      // 4b. Delete Invoice (Owner & Manager only, scoped across all legacy businessId aliases)
       case 'delete_invoice': {
-        const { id } = payload || {};
+        if (!(await isManagerOrOwnerAuthorized())) {
+          return NextResponse.json(
+            { success: false, error: 'Only Owner or Manager can delete invoices.' },
+            { status: 403 }
+          );
+        }
+        const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
         if (!id) {
           return NextResponse.json({ success: false, error: 'Missing invoice id' }, { status: 400 });
         }
         await prisma.crockeryInvoice.deleteMany({
-          where: { id, businessId: canonicalBizId },
+          where: { id, businessId: bizWhere },
         });
         return NextResponse.json({ success: true, deletedId: id });
       }
@@ -1119,6 +1135,16 @@ export async function POST(req: NextRequest) {
       // 5. Record Payment
       case 'record_payment': {
         const p: Payment = payload;
+        const cleanCustomerName = typeof p.customer_name === 'string' ? p.customer_name.trim() : '';
+        const cleanAmount = Number(p.amount);
+        const direction = p.direction === 'refund' ? 'refund' : 'received';
+        if (!cleanCustomerName || !Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+          return NextResponse.json(
+            { success: false, error: 'Payment requires valid customer_name and positive amount.' },
+            { status: 400 }
+          );
+        }
+        const paymentId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `pay-${Date.now()}`;
         const validBooking =
           p.booking_id && !p.booking_id.startsWith('direct-')
             ? await prisma.crockeryBooking.findUnique({
@@ -1126,22 +1152,24 @@ export async function POST(req: NextRequest) {
                 select: { id: true },
               })
             : null;
-        const saved = await prisma.crockeryPayment.create({
-          data: {
-            id: p.id || `pay-${Date.now()}`,
-            businessId: canonicalBizId,
-            bookingId: validBooking ? validBooking.id : null,
-            bookingNumber: p.booking_number || 'DIRECT',
-            customerId: p.customer_id || null,
-            customerName: p.customer_name,
-            amount: p.amount || 0,
-            method: p.method || 'UPI',
-            reference: p.reference || null,
-            notes: p.notes || null,
-            date: p.date,
-            receivedBy: p.received_by || 'Staff',
-            direction: p.direction || 'received',
-          },
+        const paymentData = {
+          businessId: canonicalBizId,
+          bookingId: validBooking ? validBooking.id : null,
+          bookingNumber: p.booking_number || 'DIRECT',
+          customerId: p.customer_id || null,
+          customerName: cleanCustomerName,
+          amount: Math.round(cleanAmount * 100) / 100,
+          method: p.method || 'UPI',
+          reference: p.reference || null,
+          notes: p.notes || null,
+          date: p.date || new Date().toISOString(),
+          receivedBy: p.received_by || 'Staff',
+          direction,
+        };
+        const saved = await prisma.crockeryPayment.upsert({
+          where: { id: paymentId },
+          create: { id: paymentId, ...paymentData },
+          update: paymentData,
         });
         return NextResponse.json({ success: true, payment: formatPayment(saved) });
       }

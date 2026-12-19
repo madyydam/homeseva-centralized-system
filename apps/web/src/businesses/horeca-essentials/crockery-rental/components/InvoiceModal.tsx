@@ -41,6 +41,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   }, [invoice.id, invoice.firm]);
 
   useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [onClose]);
+
+  useEffect(() => {
     if (!mounted || !autoDownload) return;
     let rafId2 = 0;
     const rafId1 = requestAnimationFrame(() => {

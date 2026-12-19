@@ -30,11 +30,20 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
 
   const lineItems = invoice.lines.filter((l) => l.type !== 'tax');
   const taxableValue = lineItems.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-  const taxRate = Number(invoice.tax_rate) || 18;
+  const taxRate =
+    invoice.tax_rate !== undefined && invoice.tax_rate !== null && Number.isFinite(Number(invoice.tax_rate))
+      ? Number(invoice.tax_rate)
+      : 18;
   const halfTaxRate = taxRate / 2;
-  const totalTax = Number(invoice.tax_amount) || Math.round(taxableValue * (taxRate / 100) * 100) / 100;
+  const totalTax =
+    invoice.tax_amount !== undefined && invoice.tax_amount !== null && Number.isFinite(Number(invoice.tax_amount))
+      ? Number(invoice.tax_amount)
+      : Math.round(taxableValue * (taxRate / 100) * 100) / 100;
   const halfTaxAmount = Math.round((totalTax / 2) * 100) / 100;
-  const totalAmount = Number(invoice.total_amount) || Math.round((taxableValue + totalTax) * 100) / 100;
+  const totalAmount =
+    invoice.total_amount !== undefined && invoice.total_amount !== null && Number.isFinite(Number(invoice.total_amount))
+      ? Number(invoice.total_amount)
+      : Math.round((taxableValue + totalTax) * 100) / 100;
 
   const amountInWords = numberToIndianWords(totalAmount);
   const taxAmountInWords = numberToIndianWords(totalTax);

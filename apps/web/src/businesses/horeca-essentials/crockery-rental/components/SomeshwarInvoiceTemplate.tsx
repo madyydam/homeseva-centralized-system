@@ -35,9 +35,19 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
   // Calculate Subtotal (sum of non-tax lines)
   const lineItems = invoice.lines.filter((l) => l.type !== 'tax');
   const subtotal = lineItems.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-  const gstAmount = Number(invoice.tax_amount) || Math.round(subtotal * 0.18 * 10) / 10;
+  const effectiveTaxRate =
+    invoice.tax_rate !== undefined && invoice.tax_rate !== null && Number.isFinite(Number(invoice.tax_rate))
+      ? Number(invoice.tax_rate)
+      : 18;
+  const gstAmount =
+    invoice.tax_amount !== undefined && invoice.tax_amount !== null && Number.isFinite(Number(invoice.tax_amount))
+      ? Number(invoice.tax_amount)
+      : Math.round(subtotal * (effectiveTaxRate / 100) * 10) / 10;
   const roundOff = invoice.round_off !== undefined ? Number(invoice.round_off) : Math.round((Number(invoice.total_amount) - (subtotal + gstAmount)) * 100) / 100;
-  const grandTotal = Number(invoice.total_amount) || Math.round(subtotal + gstAmount + roundOff);
+  const grandTotal =
+    invoice.total_amount !== undefined && invoice.total_amount !== null && Number.isFinite(Number(invoice.total_amount))
+      ? Number(invoice.total_amount)
+      : Math.round(subtotal + gstAmount + roundOff);
 
   return (
     <div className="relative w-full bg-white text-slate-900 font-sans p-6 sm:p-10 select-text overflow-hidden min-h-[1050px] flex flex-col justify-between border border-slate-200 print:block print:overflow-visible print:border-none print:p-6 print:m-0 print:min-h-0 print:h-auto print:shadow-none shadow-xl rounded-xl">
@@ -208,10 +218,10 @@ export const SomeshwarInvoiceTemplate: React.FC<SomeshwarInvoiceTemplateProps> =
                 </td>
               </tr>
 
-              {/* GST @ 18% */}
+              {/* GST @ rate */}
               <tr>
                 <td colSpan={4} className="py-1.5 px-4 text-right border-r border-slate-900 font-bold">
-                  GST @ {invoice.tax_rate || 18}%
+                  GST @ {effectiveTaxRate}%
                 </td>
                 <td className="py-1.5 px-4 text-right font-bold text-slate-900 font-mono">
                   {gstAmount.toFixed(1)}
