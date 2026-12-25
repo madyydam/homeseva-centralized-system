@@ -130,6 +130,11 @@ export const CANONICAL_BUSINESS_DIRECTORY: Record<string, CanonicalBusinessInfo>
     defaultId: 'b1000000-0000-0000-0000-000000000007',
     displayName: 'ADJS - PRINTBOOTH™',
   },
+  '7': {
+    canonicalSlug: 'adjs',
+    defaultId: 'b1000000-0000-0000-0000-000000000007',
+    displayName: 'ADJS - PRINTBOOTH™',
+  },
   'printbooth': {
     canonicalSlug: 'adjs',
     defaultId: 'b1000000-0000-0000-0000-000000000007',
@@ -164,8 +169,9 @@ const businessResolutionCache = new Map<
  */
 export async function resolveBusiness(slugOrId: string | null | undefined) {
   if (!slugOrId) return null;
-  const clean = slugOrId.trim();
-  if (!clean) return null;
+  const raw = slugOrId.trim();
+  if (!raw) return null;
+  const clean = raw.toLowerCase();
 
   const now = Date.now();
   const cached = businessResolutionCache.get(clean);
@@ -175,11 +181,12 @@ export async function resolveBusiness(slugOrId: string | null | undefined) {
 
   const meta = CANONICAL_BUSINESS_DIRECTORY[clean];
   const targetSlug = meta ? meta.canonicalSlug : clean;
-  const targetDefaultId = meta ? meta.defaultId : clean;
+  const targetDefaultId = meta ? meta.defaultId : raw;
 
   const biz = await prisma.business.findFirst({
     where: {
       OR: [
+        { id: raw },
         { id: clean },
         { id: targetDefaultId },
         { slug: targetSlug },
@@ -199,13 +206,13 @@ export async function resolveBusiness(slugOrId: string | null | undefined) {
 }
 
 /**
- * Returns the canonical business ID (UUID) or fallback to canonical default UUID.
+ * Returns the canonical business ID (UUID) or empty string for unknown slugs.
  */
 export async function resolveBusinessId(slugOrId: string | null | undefined): Promise<string> {
   const biz = await resolveBusiness(slugOrId);
   if (biz?.id) return biz.id;
 
-  const clean = (slugOrId || '').trim();
+  const clean = (slugOrId || '').trim().toLowerCase();
   const meta = CANONICAL_BUSINESS_DIRECTORY[clean];
-  return meta?.defaultId || clean;
+  return meta?.defaultId || '';
 }

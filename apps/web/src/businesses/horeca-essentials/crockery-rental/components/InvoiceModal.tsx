@@ -249,8 +249,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 onClick={() => {
                   if (window.confirm(`Delete Invoice #${invoice.invoice_number} for ${invoice.customer_name}?`)) {
-                    deleteInvoice(invoice.id);
-                    onClose();
+                    void deleteInvoice(invoice.id).then((res) => {
+                      if (!res.ok) {
+                        alert(res.error || 'Failed to delete invoice.');
+                        return;
+                      }
+                      onClose();
+                    });
                   }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 px-2.5 py-1.5 text-xs font-bold hover:bg-rose-500/20 transition cursor-pointer"

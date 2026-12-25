@@ -69,14 +69,15 @@ export default function NdaServicesDashboard({
   const handleCreateGuard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!gName.trim()) return;
+    const uid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 8).toUpperCase() : String(Date.now()).slice(-6);
     const newGuard: SecurityGuardItem = {
-      id: `GRD-${String(data.guards.length + 1).padStart(3, '0')}`,
-      badgeNumber: `NDA-SEC-${String(data.guards.length + 101)}`,
+      id: `GRD-${uid}`,
+      badgeNumber: `NDA-SEC-${uid}`,
       guardName: gName.trim(),
       rank: gRank,
       assignedSite: gSite,
       shift: gShift,
-      psaraVerified: true,
+      psaraVerified: false,
       status: 'On Duty',
     };
     ndaServicesDb.addGuard(newGuard);

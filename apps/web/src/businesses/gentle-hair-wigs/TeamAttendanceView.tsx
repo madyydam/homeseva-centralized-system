@@ -94,23 +94,26 @@ export function TeamAttendanceView({
         statusFilter === 'all'
           ? true
           : statusFilter === 'HOLIDAY'
-          ? r.status === 'HOLIDAY' || r.isHoliday
+          ? r.status === 'HOLIDAY' || Boolean(r.isHoliday)
           : statusFilter === 'LEAVE'
-          ? r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary)
+          ? !(r.status === 'HOLIDAY' || r.isHoliday) &&
+            (r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary))
           : r.status === statusFilter;
       return matchesSearch && matchesStatus;
     });
   }, [reports, searchQuery, statusFilter]);
 
-  // Aggregate KPI summary
+  // Aggregate KPI summary (exclude HOLIDAY from Leave count — B67)
   const summary = useMemo(() => {
     const totalTeam = reports.length;
     const present = reports.filter((r) => r.status === 'PRESENT').length;
     const halfDay = reports.filter((r) => r.status === 'HALF_DAY').length;
+    const holiday = reports.filter((r) => r.status === 'HOLIDAY' || Boolean(r.isHoliday)).length;
     const leave = reports.filter(
-      (r) => r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary)
+      (r) =>
+        !(r.status === 'HOLIDAY' || r.isHoliday) &&
+        (r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary))
     ).length;
-    const holiday = reports.filter((r) => r.status === 'HOLIDAY' || r.isHoliday).length;
     const totalCalls = reports.reduce((acc, curr) => acc + (curr.callsMade || 0), 0);
     const totalAppointments = reports.reduce((acc, curr) => acc + (curr.appointmentsBooked || 0), 0);
     const totalConverted = reports.reduce((acc, curr) => acc + (curr.convertedClients || 0), 0);
@@ -158,15 +161,21 @@ export function TeamAttendanceView({
     };
 
     try {
-      await fetch('/api/gentle-hair-wigs/daily-reports', {
+      const res = await fetch('/api/gentle-hair-wigs/daily-reports', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || (json && json.success === false)) {
+        alert(json?.error || `Failed to save override status (HTTP ${res.status}).`);
+        return;
+      }
       fetchReports();
       setSelectedReportForView(null);
     } catch (err) {
       console.error('Failed to override status:', err);
+      alert('Network error while saving override status.');
     }
   };
 
@@ -382,8 +391,10 @@ export function TeamAttendanceView({
                 filteredReports.map((r) => {
                   const isPresent = r.status === 'PRESENT';
                   const isHalfDay = r.status === 'HALF_DAY';
-                  const isHoliday = r.status === 'HOLIDAY' || r.isHoliday;
-                  const isLeave = r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary);
+                  const isHoliday = r.status === 'HOLIDAY' || Boolean(r.isHoliday);
+                  const isLeave =
+                    !isHoliday &&
+                    (r.status === 'LEAVE' || (!r.punchInTime && r.callsMade === 0 && !r.workSummary));
 
                   return (
                     <tr key={r.id || r.staffId} className="hover:bg-slate-50/80 transition">
@@ -402,7 +413,11 @@ export function TeamAttendanceView({
                               ? 'Viman Nagar'
                               : r.branch === 'ravet'
                               ? 'Ravet'
-                              : 'Kolhapur'}
+                              : r.branch === 'kolhapur'
+                              ? 'Kolhapur'
+                              : r.branch === 'central' || !r.branch
+                              ? 'All / Central'
+                              : r.branch.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
                           </span>
                         </span>
                       </td>
@@ -451,7 +466,7 @@ export function TeamAttendanceView({
                         {r.appointmentsBooked || 0}
                       </td>
 
-                      {/* Status */}
+                      {/* Status (check Holiday BEFORE Leave — B67) */}
                       <td className="px-4 py-3.5">
                         {isPresent ? (
                           <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-50 border-emerald-200 text-emerald-800">
@@ -463,15 +478,15 @@ export function TeamAttendanceView({
                             <Clock className="h-3 w-3 text-amber-600" />
                             <span>Half Day (&lt; 5 hrs)</span>
                           </span>
-                        ) : isLeave ? (
-                          <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 border-rose-200 text-rose-800">
-                            <AlertTriangle className="h-3 w-3 text-rose-600" />
-                            <span>Leave (No report)</span>
-                          </span>
                         ) : isHoliday ? (
                           <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-purple-50 border-purple-200 text-purple-800">
                             <Palmtree className="h-3 w-3 text-purple-600" />
                             <span>Holiday / Off</span>
+                          </span>
+                        ) : isLeave ? (
+                          <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 border-rose-200 text-rose-800">
+                            <AlertTriangle className="h-3 w-3 text-rose-600" />
+                            <span>Leave (No report)</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-slate-100 border-slate-200 text-slate-600">

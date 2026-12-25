@@ -77,7 +77,8 @@ export function ColdCallerDashboard({
   const { isSidebarCollapsed, setIsSidebarCollapsed } = useSidebarCollapse();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  // Dynamic Session Identity with Client & Cookie Hydration
+  // Dynamic Session Identity with authoritative server cookie hydration (B65)
+  const [sessionResolved, setSessionResolved] = useState(Boolean(memberId));
   const [profile, setProfile] = useState({
     id: memberId || '',
     name: memberName || '',
@@ -86,13 +87,14 @@ export function ColdCallerDashboard({
   });
 
   useEffect(() => {
-    if (memberName || memberEmail) {
+    if (memberName || memberEmail || memberId) {
       setProfile((prev) => ({
         id: memberId || prev.id,
         name: memberName || prev.name,
         email: memberEmail || prev.email,
         role: role || prev.role,
       }));
+      if (memberId) setSessionResolved(true);
     }
 
     if (typeof window !== 'undefined') {
@@ -128,7 +130,8 @@ export function ColdCallerDashboard({
             });
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setSessionResolved(true));
     }
   }, [memberId, memberName, memberEmail, role]);
 
@@ -573,7 +576,11 @@ export function ColdCallerDashboard({
 
         {/* Workspace Content */}
         <div className="p-3.5 sm:p-5 max-w-[1720px] w-full">
-          {activeTab === 'daily-reporting' ? (
+          {!sessionResolved || !activeMemberId ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs font-semibold text-slate-500">
+              Verifying caller session...
+            </div>
+          ) : activeTab === 'daily-reporting' ? (
             <DailyReportingView
               memberId={activeMemberId}
               memberName={profile.name || memberName || 'Staff Member'}
@@ -587,7 +594,7 @@ export function ColdCallerDashboard({
           ) : (
             <CrmView
               branch="all"
-              telecallerId={activeMemberId || undefined}
+              telecallerId={activeMemberId}
               telecallerName={profile.name || memberName}
               telecallerEmail={profile.email || memberEmail}
               initialViewMode={activeTab === 'annual' ? 'month-selector' : 'month-sheet'}

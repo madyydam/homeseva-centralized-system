@@ -3,6 +3,7 @@ import { resolveBusinessId } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
 import { getIstNowParts } from '@/businesses/adjs/attendanceUtils';
 import { buildDailyWorkReport, CrmBusinessSlug } from '@/lib/crmActivityTracker';
+import { parseStrictYmdDate, serverErrorResponse } from '@/lib/apiSecurity';
 
 const VALID_DECISIONS = new Set(['Pending', 'Accepted', 'Not Accepted']);
 
@@ -44,29 +45,30 @@ function serializeLeave(row: any, defaultRole: string) {
 async function getTenantActor(businessSlug: string): Promise<{
   authorized: boolean;
   canApprove: boolean;
+  memberId: string;
   reviewerName: string;
+  businessId: string;
 }> {
+  const requestedBiz = await resolveBusinessId(businessSlug);
   const saSession = await getCurrentSuperAdminSession();
   if (saSession?.isSuperAdmin) {
     return {
       authorized: true,
       canApprove: true,
+      memberId: saSession.sub,
       reviewerName: saSession.username || 'Super Admin',
+      businessId: requestedBiz,
     };
   }
 
   const staffSession = await getCurrentStaffSession();
   if (!staffSession) {
-    return { authorized: false, canApprove: false, reviewerName: '' };
+    return { authorized: false, canApprove: false, memberId: '', reviewerName: '', businessId: '' };
   }
 
-  const [requestedBiz, staffBiz] = await Promise.all([
-    resolveBusinessId(businessSlug),
-    resolveBusinessId(staffSession.businessSlug),
-  ]);
-
+  const staffBiz = await resolveBusinessId(staffSession.businessSlug);
   if (!requestedBiz || staffBiz !== requestedBiz) {
-    return { authorized: false, canApprove: false, reviewerName: '' };
+    return { authorized: false, canApprove: false, memberId: '', reviewerName: '', businessId: '' };
   }
 
   const roleLower = (staffSession.role || '').trim().toLowerCase();
@@ -79,7 +81,9 @@ async function getTenantActor(businessSlug: string): Promise<{
   return {
     authorized: true,
     canApprove,
+    memberId: staffSession.memberId || staffSession.sub,
     reviewerName: staffSession.memberName || staffSession.username || staffSession.role,
+    businessId: requestedBiz,
   };
 }
 
@@ -97,16 +101,25 @@ export function createDailyReportHandlers(config: {
       }
 
       const { searchParams } = new URL(req.url);
-      const memberId = searchParams.get('memberId');
-      const date = searchParams.get('date');
+      const requestedMemberId = (searchParams.get('memberId') || '').trim();
+      const rawDate = searchParams.get('date');
       const isHistory = searchParams.get('history') === 'true';
       const isAllSummary = searchParams.get('all') === 'true';
       const istToday = getIstNowParts().dateYmd;
 
       if (isAllSummary) {
-        const targetDate = date || istToday;
+        if (!actor.canApprove) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: Only Owner or Manager can view all staff attendance.' },
+            { status: 403 }
+          );
+        }
+        const targetDate = rawDate ? parseStrictYmdDate(rawDate) : istToday;
+        if (!targetDate) {
+          return NextResponse.json({ success: false, error: 'Invalid date (YYYY-MM-DD).' }, { status: 400 });
+        }
         const reports = await delegate.findMany({
-          where: { reportDate: parseUtcMidnight(targetDate) },
+          where: { reportDate: parseUtcMidnight(targetDate), businessId: actor.businessId },
         });
         return NextResponse.json({
           success: true,
@@ -115,13 +128,20 @@ export function createDailyReportHandlers(config: {
         });
       }
 
+      const memberId = actor.canApprove ? requestedMemberId : actor.memberId;
       if (!memberId) {
         return NextResponse.json({ success: false, error: 'memberId is required' }, { status: 400 });
+      }
+      if (!actor.canApprove && requestedMemberId && requestedMemberId !== actor.memberId) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Cannot access another staff member attendance.' },
+          { status: 403 }
+        );
       }
 
       if (isHistory) {
         const reports = await delegate.findMany({
-          where: { memberId },
+          where: { memberId, businessId: actor.businessId },
           orderBy: { reportDate: 'desc' },
           take: 65,
         });
@@ -132,12 +152,13 @@ export function createDailyReportHandlers(config: {
         });
       }
 
-      if (!date) {
-        return NextResponse.json({ success: false, error: 'date is required' }, { status: 400 });
+      const cleanDate = rawDate ? parseStrictYmdDate(rawDate) : null;
+      if (!cleanDate) {
+        return NextResponse.json({ success: false, error: 'Valid date (YYYY-MM-DD) is required' }, { status: 400 });
       }
 
       const report = await delegate.findFirst({
-        where: { memberId, reportDate: parseUtcMidnight(date) },
+        where: { memberId, businessId: actor.businessId, reportDate: parseUtcMidnight(cleanDate) },
       });
 
       return NextResponse.json({
@@ -145,8 +166,8 @@ export function createDailyReportHandlers(config: {
         todayYmd: istToday,
         report: report ? serializeDailyReport(report) : null,
       });
-    } catch (err: any) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/daily-report GET`, 'Failed to load attendance report.');
     }
   }
 
@@ -157,64 +178,114 @@ export function createDailyReportHandlers(config: {
         return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
       }
 
-      const body = await req.json();
-      const { action, member_id, member_name, report_date, punch_in, punch_out } = body;
+      const body = await req.json().catch(() => ({}));
+      const action = typeof body?.action === 'string' ? body.action.trim() : '';
+      const requestedMemberId = typeof body?.member_id === 'string' ? body.member_id.trim() : '';
+      const memberName = typeof body?.member_name === 'string' ? body.member_name.trim() : '';
+      const rawReportDate = body?.report_date;
+      const punchIn = typeof body?.punch_in === 'string' ? body.punch_in.trim() : null;
+      const punchOut = typeof body?.punch_out === 'string' ? body.punch_out.trim() : null;
 
       if (action === 'punch_in' || action === 'punch_out') {
-        if (!member_id) {
+        // Bind self-punches strictly to session memberId for non-approvers (B40)
+        const targetMemberId = actor.canApprove && requestedMemberId ? requestedMemberId : actor.memberId;
+        if (!targetMemberId) {
           return NextResponse.json({ success: false, error: 'member_id is required' }, { status: 400 });
         }
         const ist = getIstNowParts();
         const reportDateObj = parseUtcMidnight(ist.dateYmd);
-        const existing = await delegate.findFirst({
-          where: { memberId: member_id, reportDate: reportDateObj },
-        });
 
         if (action === 'punch_in') {
-          if (existing?.punchIn) {
+          // Atomic punch-in guard: only set punchIn if null (B69)
+          const existing = await delegate.findFirst({
+            where: { memberId: targetMemberId, reportDate: reportDateObj },
+          });
+          if (existing) {
+            if (existing.punchIn) {
+              return NextResponse.json({
+                success: true,
+                alreadyPunchedIn: true,
+                todayYmd: ist.dateYmd,
+                report: serializeDailyReport(existing),
+              });
+            }
+            const upd = await delegate.updateMany({
+              where: { id: existing.id, punchIn: null },
+              data: {
+                memberName: memberName || existing.memberName || actor.reviewerName || 'Staff Member',
+                punchIn: ist.timeDisplay,
+                businessId: actor.businessId,
+                updatedAt: new Date(),
+              },
+            });
+            const fresh = await delegate.findUnique({ where: { id: existing.id } });
             return NextResponse.json({
               success: true,
-              alreadyPunchedIn: true,
+              alreadyPunchedIn: upd.count === 0,
               todayYmd: ist.dateYmd,
-              report: serializeDailyReport(existing),
+              report: serializeDailyReport(fresh),
             });
           }
-          const saved = await delegate.upsert({
-            where: { memberId_reportDate: { memberId: member_id, reportDate: reportDateObj } },
-            update: {
-              memberName: member_name || existing?.memberName || 'Staff Member',
-              punchIn: ist.timeDisplay,
-              updatedAt: new Date(),
-            },
-            create: {
-              memberId: member_id,
-              memberName: member_name || 'Staff Member',
-              reportDate: reportDateObj,
-              punchIn: ist.timeDisplay,
-            },
-          });
-          return NextResponse.json({
-            success: true,
-            todayYmd: ist.dateYmd,
-            report: serializeDailyReport(saved),
-          });
+          try {
+            const created = await delegate.create({
+              data: {
+                businessId: actor.businessId,
+                memberId: targetMemberId,
+                memberName: memberName || actor.reviewerName || 'Staff Member',
+                reportDate: reportDateObj,
+                punchIn: ist.timeDisplay,
+              },
+            });
+            return NextResponse.json({
+              success: true,
+              todayYmd: ist.dateYmd,
+              report: serializeDailyReport(created),
+            });
+          } catch (createErr: any) {
+            if (createErr?.code === 'P2002') {
+              const concurrent = await delegate.findFirst({
+                where: { memberId: targetMemberId, reportDate: reportDateObj },
+              });
+              if (concurrent) {
+                return NextResponse.json({
+                  success: true,
+                  alreadyPunchedIn: true,
+                  todayYmd: ist.dateYmd,
+                  report: serializeDailyReport(concurrent),
+                });
+              }
+            }
+            throw createErr;
+          }
         }
 
+        // action === 'punch_out' (atomic immutability guard — B69)
+        const existing = await delegate.findFirst({
+          where: { memberId: targetMemberId, reportDate: reportDateObj },
+        });
         if (!existing?.punchIn) {
           return NextResponse.json(
             { success: false, error: 'Please Punch In first before punching out today.' },
             { status: 400 }
           );
         }
-
-        const saved = await delegate.update({
-          where: { id: existing.id },
+        if (existing.punchOut) {
+          return NextResponse.json({
+            success: true,
+            alreadyPunchedOut: true,
+            todayYmd: ist.dateYmd,
+            report: serializeDailyReport(existing),
+          });
+        }
+        await delegate.updateMany({
+          where: { id: existing.id, punchOut: null },
           data: {
-            memberName: member_name || existing.memberName,
+            memberName: memberName || existing.memberName,
             punchOut: ist.timeDisplay,
             updatedAt: new Date(),
           },
         });
+        const saved = await delegate.findUnique({ where: { id: existing.id } });
         return NextResponse.json({
           success: true,
           todayYmd: ist.dateYmd,
@@ -222,28 +293,39 @@ export function createDailyReportHandlers(config: {
         });
       }
 
-      if (!member_id || !report_date) {
+      // Manual upsert requires Owner/Manager approval privileges (B40)
+      if (!actor.canApprove) {
         return NextResponse.json(
-          { success: false, error: 'member_id and report_date are required' },
+          { success: false, error: 'Forbidden: Only Owner or Manager can manually override attendance.' },
+          { status: 403 }
+        );
+      }
+
+      const cleanDate = parseStrictYmdDate(rawReportDate);
+      if (!requestedMemberId || !cleanDate) {
+        return NextResponse.json(
+          { success: false, error: 'member_id and valid report_date (YYYY-MM-DD) are required' },
           { status: 400 }
         );
       }
 
-      const reportDateObj = parseUtcMidnight(report_date);
+      const reportDateObj = parseUtcMidnight(cleanDate);
       const saved = await delegate.upsert({
-        where: { memberId_reportDate: { memberId: member_id, reportDate: reportDateObj } },
+        where: { memberId_reportDate: { memberId: requestedMemberId, reportDate: reportDateObj } },
         update: {
-          memberName: member_name || 'Staff Member',
-          punchIn: punch_in || null,
-          punchOut: punch_out || null,
+          businessId: actor.businessId,
+          memberName: memberName || 'Staff Member',
+          punchIn: punchIn || null,
+          punchOut: punchOut || null,
           updatedAt: new Date(),
         },
         create: {
-          memberId: member_id,
-          memberName: member_name || 'Staff Member',
+          businessId: actor.businessId,
+          memberId: requestedMemberId,
+          memberName: memberName || 'Staff Member',
           reportDate: reportDateObj,
-          punchIn: punch_in || null,
-          punchOut: punch_out || null,
+          punchIn: punchIn || null,
+          punchOut: punchOut || null,
         },
       });
 
@@ -252,8 +334,8 @@ export function createDailyReportHandlers(config: {
         todayYmd: getIstNowParts().dateYmd,
         report: serializeDailyReport(saved),
       });
-    } catch (err: any) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/daily-report POST`, 'Failed to save attendance report.');
     }
   }
 
@@ -275,18 +357,41 @@ export function createLeaveApplicationHandlers(config: {
       }
 
       const { searchParams } = new URL(req.url);
-      const memberId = searchParams.get('memberId');
+      const requestedMemberId = (searchParams.get('memberId') || '').trim();
       const isAll = searchParams.get('all') === 'true';
 
-      if (!isAll && !memberId) {
+      if (isAll && !actor.canApprove) {
         return NextResponse.json(
-          { success: false, error: 'memberId or all=true is required' },
-          { status: 400 }
+          { success: false, error: 'Forbidden: Only Owner or Manager can list all leave applications.' },
+          { status: 403 }
         );
       }
 
+      if (!isAll) {
+        if (!actor.canApprove && requestedMemberId && requestedMemberId !== actor.memberId) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: Cannot view another staff member leave applications.' },
+            { status: 403 }
+          );
+        }
+        const targetId = actor.canApprove ? requestedMemberId : actor.memberId;
+        if (!targetId) {
+          return NextResponse.json({ success: false, error: 'memberId or all=true is required' }, { status: 400 });
+        }
+        const rows = await delegate.findMany({
+          where: { businessId: actor.businessId, memberId: targetId },
+          orderBy: [{ leaveDate: 'desc' }, { createdAt: 'desc' }],
+          take: 150,
+        });
+        return NextResponse.json({
+          success: true,
+          todayYmd: getIstNowParts().dateYmd,
+          applications: rows.map((r: any) => serializeLeave(r, defaultRole)),
+        });
+      }
+
       const rows = await delegate.findMany({
-        where: isAll ? {} : { memberId: memberId! },
+        where: { businessId: actor.businessId },
         orderBy: [{ leaveDate: 'desc' }, { createdAt: 'desc' }],
         take: 150,
       });
@@ -296,8 +401,8 @@ export function createLeaveApplicationHandlers(config: {
         todayYmd: getIstNowParts().dateYmd,
         applications: rows.map((r: any) => serializeLeave(r, defaultRole)),
       });
-    } catch (err: any) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/leave GET`, 'Failed to load leave applications.');
     }
   }
 
@@ -308,12 +413,15 @@ export function createLeaveApplicationHandlers(config: {
         return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
       }
 
-      const body = await req.json();
-      const { member_id, member_name, member_role, leave_date, reason } = body;
-      const cleanDate = String(leave_date || '').trim().slice(0, 10);
-      const cleanReason = String(reason || '').trim();
+      const body = await req.json().catch(() => ({}));
+      const requestedMemberId = typeof body?.member_id === 'string' ? body.member_id.trim() : '';
+      const targetMemberId = actor.canApprove && requestedMemberId ? requestedMemberId : actor.memberId;
+      const memberName = typeof body?.member_name === 'string' ? body.member_name.trim() : actor.reviewerName;
+      const memberRole = typeof body?.member_role === 'string' ? body.member_role.trim() : defaultRole;
+      const cleanDate = parseStrictYmdDate(body?.leave_date);
+      const cleanReason = typeof body?.reason === 'string' ? body.reason.trim() : '';
 
-      if (!member_id || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate) || !cleanReason) {
+      if (!targetMemberId || !cleanDate || !cleanReason) {
         return NextResponse.json(
           { success: false, error: 'member_id, valid leave_date (YYYY-MM-DD), and reason are required' },
           { status: 400 }
@@ -322,49 +430,68 @@ export function createLeaveApplicationHandlers(config: {
 
       const leaveDateObj = parseUtcMidnight(cleanDate);
       const existing = await delegate.findFirst({
-        where: { memberId: String(member_id), leaveDate: leaveDateObj },
+        where: { memberId: targetMemberId, leaveDate: leaveDateObj },
       });
 
-      if (existing && existing.status !== 'Not Accepted') {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Leave already applied for ${cleanDate} (${existing.status}).`,
+      if (existing) {
+        if (existing.businessId !== actor.businessId) {
+          return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+        }
+        // Conditional atomic update preventing resetting Accepted/Pending back to Pending (B69)
+        const updated = await delegate.updateMany({
+          where: { id: existing.id, businessId: actor.businessId, status: 'Not Accepted' },
+          data: {
+            memberName: memberName || existing.memberName || 'Staff Member',
+            memberRole: memberRole || existing.memberRole || defaultRole,
+            reason: cleanReason,
+            status: 'Pending',
+            reviewedBy: null,
+            updatedAt: new Date(),
           },
-          { status: 409 }
-        );
+        });
+        if (updated.count === 0) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Leave already applied for ${cleanDate} (${existing.status}).`,
+            },
+            { status: 409 }
+          );
+        }
+        const fresh = await delegate.findUnique({ where: { id: existing.id } });
+        return NextResponse.json({
+          success: true,
+          application: serializeLeave(fresh, defaultRole),
+        });
       }
 
-      const canonicalBizId = await resolveBusinessId(businessSlug);
-      const saved = await delegate.upsert({
-        where: {
-          memberId_leaveDate: { memberId: String(member_id), leaveDate: leaveDateObj },
-        },
-        update: {
-          memberName: member_name || existing?.memberName || 'Staff Member',
-          memberRole: member_role || existing?.memberRole || defaultRole,
-          reason: cleanReason,
-          status: 'Pending',
-          reviewedBy: null,
-          updatedAt: new Date(),
-        },
-        create: {
-          businessId: canonicalBizId,
-          memberId: String(member_id),
-          memberName: member_name || 'Staff Member',
-          memberRole: member_role || defaultRole,
-          leaveDate: leaveDateObj,
-          reason: cleanReason,
-          status: 'Pending',
-        },
-      });
-
-      return NextResponse.json({
-        success: true,
-        application: serializeLeave(saved, defaultRole),
-      });
-    } catch (err: any) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+      try {
+        const created = await delegate.create({
+          data: {
+            businessId: actor.businessId,
+            memberId: targetMemberId,
+            memberName: memberName || 'Staff Member',
+            memberRole: memberRole || defaultRole,
+            leaveDate: leaveDateObj,
+            reason: cleanReason,
+            status: 'Pending',
+          },
+        });
+        return NextResponse.json({
+          success: true,
+          application: serializeLeave(created, defaultRole),
+        });
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002') {
+          return NextResponse.json(
+            { success: false, error: `Leave already applied for ${cleanDate}.` },
+            { status: 409 }
+          );
+        }
+        throw createErr;
+      }
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/leave POST`, 'Failed to submit leave application.');
     }
   }
 
@@ -381,31 +508,37 @@ export function createLeaveApplicationHandlers(config: {
         );
       }
 
-      const body = await req.json();
-      const { id, status } = body;
+      const body = await req.json().catch(() => ({}));
+      const id = typeof body?.id === 'string' ? body.id.trim() : '';
+      const status = typeof body?.status === 'string' ? body.status.trim() : '';
 
-      if (!id || !VALID_DECISIONS.has(String(status))) {
+      if (!id || !VALID_DECISIONS.has(status)) {
         return NextResponse.json(
           { success: false, error: 'Valid application id and status (Pending, Accepted, Not Accepted) are required.' },
           { status: 400 }
         );
       }
 
-      const updated = await delegate.update({
-        where: { id: String(id) },
+      // Strictly scope PATCH by businessId (B41)
+      const res = await delegate.updateMany({
+        where: { id, businessId: actor.businessId },
         data: {
-          status: String(status),
+          status,
           reviewedBy: actor.reviewerName || null,
           updatedAt: new Date(),
         },
       });
+      if (res.count === 0) {
+        return NextResponse.json({ success: false, error: 'Leave application not found.' }, { status: 404 });
+      }
 
+      const updated = await delegate.findUnique({ where: { id } });
       return NextResponse.json({
         success: true,
         application: serializeLeave(updated, defaultRole),
       });
-    } catch (err: any) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/leave PATCH`, 'Failed to update leave application.');
     }
   }
 
@@ -421,13 +554,21 @@ export function createDailyWorkReportHandlers(businessSlug: CrmBusinessSlug) {
       }
 
       const { searchParams } = new URL(req.url);
-      const memberId = (searchParams.get('memberId') || '').trim();
-      const dateYmd = (searchParams.get('date') || getIstNowParts().dateYmd).trim().slice(0, 10);
+      const requestedMemberId = (searchParams.get('memberId') || '').trim();
+      const memberId = actor.canApprove ? requestedMemberId : actor.memberId;
+      const rawDate = searchParams.get('date');
+      const dateYmd = rawDate ? parseStrictYmdDate(rawDate) : getIstNowParts().dateYmd;
 
       if (!memberId) {
         return NextResponse.json({ success: false, error: 'memberId is required' }, { status: 400 });
       }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+      if (!actor.canApprove && requestedMemberId && requestedMemberId !== actor.memberId) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Cannot view another caller daily work report.' },
+          { status: 403 }
+        );
+      }
+      if (!dateYmd) {
         return NextResponse.json({ success: false, error: 'Valid YYYY-MM-DD date is required' }, { status: 400 });
       }
 
@@ -441,9 +582,8 @@ export function createDailyWorkReportHandlers(businessSlug: CrmBusinessSlug) {
         success: true,
         ...report,
       });
-    } catch (err: any) {
-      console.error('Error building daily work report:', err);
-      return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    } catch (err: unknown) {
+      return serverErrorResponse(err, `${businessSlug}/daily-work-report GET`, 'Failed to build daily work report.');
     }
   }
 

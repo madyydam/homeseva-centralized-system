@@ -45,7 +45,9 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const filteredInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
     return invoices.filter((inv) => {
-      const matchStatus = statusFilter === 'all' || inv.status === statusFilter;
+      const matchStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'final' ? inv.status === 'final' || inv.status === 'draft' : inv.status === statusFilter);
       const matchFirm = firmFilter === 'all' || (inv.firm || 'someshwar') === firmFilter;
       const matchSearch =
         !q ||
@@ -90,10 +92,13 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     };
   }, [invoices]);
 
-  const handleDeleteInvoice = (e: React.MouseEvent, inv: Invoice) => {
+  const handleDeleteInvoice = async (e: React.MouseEvent, inv: Invoice) => {
     e.stopPropagation();
     if (window.confirm(`Delete Invoice #${inv.invoice_number} for ${inv.customer_name}?`)) {
-      deleteInvoice(inv.id);
+      const res = await deleteInvoice(inv.id);
+      if (!res.ok) {
+        alert(res.error || 'Failed to delete invoice.');
+      }
     }
   };
 

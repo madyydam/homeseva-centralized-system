@@ -1,6 +1,6 @@
 // Helper to convert number to Indian English currency words
 export function numberToIndianWords(num: number): string {
-  if (!num || isNaN(num)) return 'Zero Rupees Only';
+  if (!Number.isFinite(num) || num === 0) return 'Zero Rupees Only';
 
   const a = [
     '',
@@ -26,35 +26,65 @@ export function numberToIndianWords(num: number): string {
   ];
   const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
-  const n = ('000000000' + Math.floor(num)).slice(-9);
-  const crore = parseInt(n.substring(0, 2), 10);
-  const lakh = parseInt(n.substring(2, 4), 10);
-  const thousand = parseInt(n.substring(4, 6), 10);
-  const hundred = parseInt(n.substring(6, 7), 10);
-  const rest = parseInt(n.substring(7, 9), 10);
-
-  let str = '';
-
-  const convertTwoDigits = (val: number) => {
-    if (val === 0) return '';
-    if (val < 20) return a[val];
-    return b[Math.floor(val / 10)] + (val % 10 !== 0 ? ' ' + a[val % 10] : '');
+  const convertTwoDigits = (val: number): string => {
+    const n = Math.floor(val);
+    if (n <= 0) return '';
+    if (n < 20) return a[n] || '';
+    const tens = b[Math.floor(n / 10)] || '';
+    const ones = n % 10 !== 0 ? ' ' + (a[n % 10] || '') : '';
+    return tens + ones;
   };
 
-  if (crore > 0) str += convertTwoDigits(crore) + ' Crore ';
-  if (lakh > 0) str += convertTwoDigits(lakh) + ' Lakh ';
-  if (thousand > 0) str += convertTwoDigits(thousand) + ' Thousand ';
-  if (hundred > 0) str += a[hundred] + ' Hundred ';
-  if (rest > 0) {
-    if (str !== '') str += 'and ';
-    str += convertTwoDigits(rest);
-  }
+  const convertBelowCrore = (val: number): string => {
+    let n = Math.floor(val);
+    if (n <= 0) return '';
+    const lakh = Math.floor(n / 100000);
+    n %= 100000;
+    const thousand = Math.floor(n / 1000);
+    n %= 1000;
+    const hundred = Math.floor(n / 100);
+    const rest = n % 100;
 
-  const paise = Math.round((num - Math.floor(num)) * 100);
-  let paiseStr = '';
-  if (paise > 0) {
-    paiseStr = ` and ${convertTwoDigits(paise)} Paise`;
-  }
+    let part = '';
+    if (lakh > 0) part += convertTwoDigits(lakh) + ' Lakh ';
+    if (thousand > 0) part += convertTwoDigits(thousand) + ' Thousand ';
+    if (hundred > 0) part += (a[hundred] || '') + ' Hundred ';
+    if (rest > 0) {
+      if (part !== '') part += 'and ';
+      part += convertTwoDigits(rest);
+    }
+    return part.trim();
+  };
 
-  return (str.trim() || 'Zero') + ' Rupees' + paiseStr + ' Only';
+  const convertIntegerIndian = (val: number): string => {
+    if (val <= 0) return '';
+    const crore = Math.floor(val / 10000000);
+    const belowCrore = val % 10000000;
+    const parts: string[] = [];
+    if (crore > 0) {
+      parts.push(`${convertIntegerIndian(crore)} Crore`);
+    }
+    if (belowCrore > 0) {
+      const lower = convertBelowCrore(belowCrore);
+      if (parts.length > 0 && belowCrore < 100) {
+        parts.push(`and ${lower}`);
+      } else if (lower) {
+        parts.push(lower);
+      }
+    }
+    return parts.join(' ').trim();
+  };
+
+  const isNegative = num < 0;
+  const totalPaise = Math.round(Math.abs(num) * 100);
+  if (totalPaise === 0) return 'Zero Rupees Only';
+
+  const rupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+
+  const rupeeWords = rupees > 0 ? convertIntegerIndian(rupees) : 'Zero';
+  const paiseStr = paise > 0 ? ` and ${convertTwoDigits(paise)} Paise` : '';
+  const prefix = isNegative ? 'Minus ' : '';
+
+  return `${prefix}${rupeeWords} Rupees${paiseStr} Only`;
 }

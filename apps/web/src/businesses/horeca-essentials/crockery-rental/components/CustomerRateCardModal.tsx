@@ -49,6 +49,8 @@ export const CustomerRateCardModal: React.FC<CustomerRateCardModalProps> = ({
   const [showConfirmSave, setShowConfirmSave] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const lastCustomerIdRef = useRef<string | null>(null);
+  const isDirtyRef = useRef<boolean>(false);
 
   const activeItems = useMemo(
     () => items.filter((it) => it.active !== false).sort((a, b) => a.name.localeCompare(b.name)),
@@ -66,8 +68,14 @@ export const CustomerRateCardModal: React.FC<CustomerRateCardModalProps> = ({
     return map;
   }, [customer.id, customerRates]);
 
-  // Auto-fetch & hydrate existing customer-wise rates for all catalog items when customer opens Rate Card
+  // Auto-fetch & hydrate existing customer-wise rates; guard against clobbering unsaved edits on refresh (B59)
   useEffect(() => {
+    const switchingCustomer = lastCustomerIdRef.current !== customer.id;
+    if (!switchingCustomer && isDirtyRef.current) {
+      return;
+    }
+    lastCustomerIdRef.current = customer.id;
+    isDirtyRef.current = false;
     const initial: Record<string, string> = {};
     for (const r of customerRates) {
       if (r.customer_id === customer.id) {
@@ -102,6 +110,9 @@ export const CustomerRateCardModal: React.FC<CustomerRateCardModalProps> = ({
 
   const hasUnsavedChanges =
     rateDiff.added.length > 0 || rateDiff.modified.length > 0 || rateDiff.removed.length > 0;
+  useEffect(() => {
+    isDirtyRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
 
   const configuredCount = useMemo(() => {
     let count = 0;

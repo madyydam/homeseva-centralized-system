@@ -49,19 +49,23 @@ interface InventoryContextType {
   payments: Payment[];
   packages: PackageCombo[];
   syncError: string | null;
+  isLoading: boolean;
+  ledgerTotal: number;
+  ledgerTruncated: boolean;
   getAvailableStock: (itemId: string, startDate: string, endDate: string, excludeBookingId?: string) => number;
   createBooking: (booking: Omit<Booking, 'id' | 'booking_number' | 'created_at' | 'status'> & { status?: Booking['status'] }) => Booking;
   updateBooking: (id: string, updates: Partial<Booking>) => void;
   dispatchBooking: (
     bookingId: string,
-    dispatches: { itemId: string; quantity: number }[],
+    dispatches: { bookingItemId?: string; itemId: string; quantity: number }[],
     vehicleDetails: string,
     signature: string,
     driverName: string
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string }>;
   returnBooking: (
     bookingId: string,
     returns: {
+      bookingItemId?: string;
       itemId: string;
       returnedGood: number;
       returnedBroken: number;
@@ -69,7 +73,7 @@ interface InventoryContextType {
     }[],
     signature: string,
     photosNote?: string
-  ) => Invoice;
+  ) => Promise<{ ok: boolean; invoice?: Invoice; error?: string }>;
   generateInvoice: (
     bookingId: string,
     taxRate?: number,
@@ -80,8 +84,8 @@ interface InventoryContextType {
   createInvoice: (invoice: Invoice) => Invoice;
   createInvoiceAsync: (invoice: Invoice) => Promise<{ ok: boolean; invoice: Invoice; error?: string }>;
   updateInvoice: (id: string, updates: Partial<Invoice>) => void;
-  deleteInvoice: (id: string) => void;
-  recordPayment: (payment: Omit<Payment, 'id'>) => void;
+  deleteInvoice: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  recordPayment: (payment: Omit<Payment, 'id'>) => Promise<{ ok: boolean; error?: string }>;
   addItem: (item: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'> & { opening_quantity?: number }) => void;
   bulkAddItems: (newItemsData: Omit<Item, 'id' | 'in_godown' | 'out_on_rent' | 'in_cleaning' | 'written_off'>[]) => void;
   importStockFromExcel: (parsedRows: ParsedStockExcelRow[]) => {
@@ -150,11 +154,26 @@ const syncToPostgres = async (
   }
 };
 
+const makeEntityId = (prefix: string): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+const getIstTodayYmd = (): string => {
+  try {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+};
+
 export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: UserRole }> = ({ children, initialRole }) => {
   const [role, setRoleState] = useState<UserRole>(() => {
-    // Authoritative session role strictly takes priority
+    // Authoritative session role strictly takes priority (fail closed — B46)
     if (initialRole) return initialRole;
-    return 'owner';
+    return 'godown';
   });
 
   useEffect(() => {
@@ -174,6 +193,9 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
   const [payments, setPaymentsState] = useState<Payment[]>(initialPayments);
   const [packages, setPackagesState] = useState<PackageCombo[]>(initialPackages);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [ledgerTotal, setLedgerTotal] = useState<number>(0);
+  const [ledgerTruncated, setLedgerTruncated] = useState<boolean>(false);
 
   // Refs prevent stale-closure overwrites when multiple mutations occur in the same tick
   const profileRef = useRef<BusinessProfile>(profile);
@@ -220,8 +242,10 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }
 
     // 2. Fetch authoritative live data from PostgreSQL (never auto-push stale localStorage on empty DB)
+    const controller = new AbortController();
     let cancelled = false;
-    fetch('/api/crockery-rental/sync', { cache: 'no-store' })
+    setIsLoading(true);
+    fetch('/api/crockery-rental/sync', { cache: 'no-store', signal: controller.signal })
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.success || !json?.data) {
@@ -233,6 +257,8 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         if (cancelled) return;
         const d = res.data;
         setSyncError(null);
+        setLedgerTotal(typeof d.ledgerTotal === 'number' ? d.ledgerTotal : (Array.isArray(d.ledger) ? d.ledger.length : 0));
+        setLedgerTruncated(Boolean(d.ledgerTruncated));
 
         const nextItems: Item[] = Array.isArray(d.items) ? d.items : [];
         const nextCustomers: Customer[] = Array.isArray(d.customers) ? d.customers : [];
@@ -277,14 +303,18 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         } catch (_) {}
       })
       .catch((err: any) => {
-        if (cancelled) return;
+        if (cancelled || err?.name === 'AbortError') return;
         const msg = err?.message || 'Could not connect to PostgreSQL backend API';
         console.error('[PostgreSQL Initial Sync Error]:', msg);
         setSyncError(msg);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, []);
 
@@ -369,13 +399,15 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       if (isNaN(reqStart) || isNaN(reqEnd)) return item.total_quantity;
 
       let reservedCount = 0;
-      const bufferMs = (profile.return_buffer_days || 1) * 86400000;
+      const bufferDays = profile.return_buffer_days ?? 1;
+      const bufferMs = Math.max(0, Number.isFinite(bufferDays) ? bufferDays : 1) * 86400000;
 
       bookings.forEach((b) => {
         if (excludeBookingId && b.id === excludeBookingId) return;
         if (['Confirmed', 'Dispatched', 'Overdue'].includes(b.status)) {
           const bStart = new Date(b.delivery_date).getTime();
           const bEnd = new Date(b.expected_return_date).getTime() + bufferMs;
+          if (!Number.isFinite(bStart) || !Number.isFinite(bEnd)) return;
 
           if (bStart <= reqEnd && bEnd >= reqStart) {
             const bookedItem = b.items.find((bi) => bi.item_id === itemId);
@@ -392,16 +424,22 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     [items, bookings, profile.return_buffer_days]
   );
 
-  // Create booking
+  // Create booking (UUID + collision-free FY booking number — B55)
   const createBooking = (
     data: Omit<Booking, 'id' | 'booking_number' | 'created_at' | 'status'> & { status?: Booking['status'] }
   ): Booking => {
     const currentBookings = bookingsRef.current;
-    const num = String(currentBookings.length + 101).padStart(4, '0');
-    const bookingNumber = `BKG-26-${num}`;
+    const fyShort = getHomesevaShortFy(new Date()).split('-')[0] || String(new Date().getFullYear()).slice(-2);
+    const maxSeq = currentBookings.reduce((max, b) => {
+      const m = /(\d+)$/.exec(b.booking_number || '');
+      const n = m ? parseInt(m[1] || '0', 10) : 0;
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 100);
+    const num = String(maxSeq + 1).padStart(4, '0');
+    const bookingNumber = `BKG-${fyShort}-${num}`;
     const newBooking: Booking = {
       ...data,
-      id: `bkg-${Date.now()}`,
+      id: makeEntityId('bkg'),
       booking_number: bookingNumber,
       status: data.status || 'Confirmed',
       created_at: new Date().toISOString(),
@@ -409,29 +447,27 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     const nextBookings = [newBooking, ...currentBookings];
     saveBookings(nextBookings);
-    void syncToPostgres('upsert_booking', newBooking).then((res) =>
-      reportSyncFailure('Failed to save booking to PostgreSQL', res)
-    );
-
-    // If advance paid > 0, record payment (booking already holds advance_paid)
-    if (newBooking.advance_paid > 0) {
-      recordPaymentInternal(
-        {
-          booking_id: newBooking.id,
-          booking_number: newBooking.booking_number,
-          customer_id: newBooking.customer_id,
-          customer_name: newBooking.customer_name,
-          amount: newBooking.advance_paid,
-          method: 'UPI',
-          reference: `ADV-${newBooking.booking_number}`,
-          notes: 'Initial booking advance deposit',
-          date: new Date().toISOString(),
-          received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
-          direction: 'received',
-        },
-        true
-      );
-    }
+    void syncToPostgres('upsert_booking', newBooking).then((res) => {
+      reportSyncFailure('Failed to save booking to PostgreSQL', res);
+      if (res.ok && newBooking.advance_paid > 0) {
+        void recordPaymentInternal(
+          {
+            booking_id: newBooking.id,
+            booking_number: newBooking.booking_number,
+            customer_id: newBooking.customer_id,
+            customer_name: newBooking.customer_name,
+            amount: newBooking.advance_paid,
+            method: 'UPI',
+            reference: `ADV-${newBooking.booking_number}`,
+            notes: 'Initial booking advance deposit',
+            date: new Date().toISOString(),
+            received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
+            direction: 'received',
+          },
+          true
+        );
+      }
+    });
 
     return newBooking;
   };
@@ -447,100 +483,61 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }
   };
 
-  // Dispatch booking: moves stock In godown -> Out on rent
-  const dispatchBooking = (
+  // Atomic Dispatch Booking via single PostgreSQL transaction (B47, B57)
+  const dispatchBooking = async (
     bookingId: string,
-    dispatches: { itemId: string; quantity: number }[],
+    dispatches: { bookingItemId?: string; itemId: string; quantity: number }[],
     vehicleDetails: string,
     signature: string,
     driverName: string
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetBooking = bookingsRef.current.find((b) => b.id === bookingId);
-    if (!targetBooking) return;
-
-    const dispatchMap = new Map<string, number>();
-    for (const d of dispatches) {
-      if (d.quantity > 0) {
-        dispatchMap.set(d.itemId, d.quantity);
-      }
+    if (!targetBooking) return { ok: false, error: 'Booking not found.' };
+    if (!['Confirmed', 'Quotation', 'Enquiry'].includes(targetBooking.status)) {
+      return { ok: false, error: `Cannot dispatch booking in status "${targetBooking.status}".` };
     }
 
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const newLedgerEntries: StockMovement[] = [];
-    const updatedItemsBatch: Item[] = [];
-
-    // Update item stock counts
-    const nextItems = itemsRef.current.map((item) => {
-      const dispatchQty = dispatchMap.get(item.id);
-      if (dispatchQty && dispatchQty > 0) {
-        const movement: StockMovement = {
-          id: `mov-${nowMs}-${item.id}`,
-          item_id: item.id,
-          item_name: item.name,
-          type: 'DISPATCH',
-          quantity: dispatchQty,
-          bucket_from: 'In godown',
-          bucket_to: 'Out on rent',
-          booking_id: targetBooking.id,
-          booking_number: targetBooking.booking_number,
-          user: `${role.toUpperCase()} (${driverName || 'Godown'})`,
-          reason: `Dispatched to ${targetBooking.customer_name} via ${vehicleDetails}`,
-          created_at: nowIso,
-        };
-        newLedgerEntries.push(movement);
-
-        const newGodown = Math.max(0, item.in_godown - dispatchQty);
-        const newRented = item.out_on_rent + dispatchQty;
-        const updatedItem = {
-          ...item,
-          in_godown: newGodown,
-          out_on_rent: newRented,
-        };
-        updatedItemsBatch.push(updatedItem);
-        return updatedItem;
-      }
-      return item;
+    const lines = targetBooking.items.map((bi) => {
+      const match = dispatches.find((d) =>
+        d.bookingItemId ? d.bookingItemId === bi.id : d.itemId === bi.item_id
+      );
+      const qty = Math.max(0, Math.floor(Number(match ? match.quantity : bi.quantity) || 0));
+      return { bookingItemId: bi.id, dispatchQty: qty };
     });
 
-    saveItems(nextItems);
-    if (newLedgerEntries.length > 0) {
-      saveLedger([...newLedgerEntries, ...ledgerRef.current]);
-    }
-
-    if (updatedItemsBatch.length > 0 || newLedgerEntries.length > 0) {
-      void syncToPostgres('batch_stock_import', {
-        items: updatedItemsBatch,
-        movements: newLedgerEntries,
-      }).then((res) => reportSyncFailure('Failed to sync dispatch stock updates to PostgreSQL', res));
-    }
-
-    // Update booking items and status
-    const updatedItems = targetBooking.items.map((bi) => {
-      const d = dispatches.find((dispatch) => dispatch.itemId === bi.item_id);
-      return {
-        ...bi,
-        dispatched_quantity: d ? d.quantity : bi.quantity,
-      };
+    const res = await syncToPostgres('dispatch_booking', {
+      bookingId,
+      lines,
+      vehicleDetails: driverName ? `${vehicleDetails} (${driverName})` : vehicleDetails,
+      signatureDispatch: signature || null,
     });
+    if (!res.ok) {
+      setSyncError(res.error || 'Dispatch failed.');
+      return { ok: false, error: res.error || 'Dispatch failed.' };
+    }
 
-    const updatedBooking: Booking = {
-      ...targetBooking,
-      status: 'Dispatched',
-      items: updatedItems,
-      dispatched_at: nowIso,
-      dispatched_by: driverName || 'Godown Incharge',
-      vehicle_details: vehicleDetails,
-      signature_dispatch: signature,
-    };
-
-    updateBooking(bookingId, updatedBooking);
+    // Refresh authoritative items, ledger, and bookings from server response
+    const refreshRes = await fetch('/api/crockery-rental/sync', { cache: 'no-store' }).catch(() => null);
+    const refreshJson = refreshRes ? await refreshRes.json().catch(() => null) : null;
+    if (refreshJson?.success && refreshJson?.data) {
+      const d = refreshJson.data;
+      if (Array.isArray(d.items)) saveItems(d.items);
+      if (Array.isArray(d.bookings)) saveBookings(d.bookings);
+      if (Array.isArray(d.ledger)) saveLedger(d.ledger);
+      setLedgerTotal(typeof d.ledgerTotal === 'number' ? d.ledgerTotal : ledgerTotal);
+      setLedgerTruncated(Boolean(d.ledgerTruncated));
+    } else if (res.data?.booking) {
+      saveBookings(bookingsRef.current.map((b) => (b.id === bookingId ? res.data.booking : b)));
+    }
+    setSyncError(null);
+    return { ok: true };
   };
 
-  // Return booking: counts good, broken, missing
-  const returnBooking = (
+  // Atomic Return Booking via single PostgreSQL transaction (B47, B54, B57)
+  const returnBooking = async (
     bookingId: string,
     returns: {
+      bookingItemId?: string;
       itemId: string;
       returnedGood: number;
       returnedBroken: number;
@@ -548,162 +545,85 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }[],
     signature: string,
     photosNote?: string
-  ): Invoice => {
+  ): Promise<{ ok: boolean; invoice?: Invoice; error?: string }> => {
     const targetBooking = bookingsRef.current.find((b) => b.id === bookingId);
-    if (!targetBooking) throw new Error('Booking not found');
+    if (!targetBooking) return { ok: false, error: 'Booking not found.' };
+    if (targetBooking.status !== 'Dispatched' && targetBooking.status !== 'Overdue') {
+      return { ok: false, error: `Cannot return booking in status "${targetBooking.status}".` };
+    }
 
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const newLedgerEntries: StockMovement[] = [];
-    const updatedItemsBatch: Item[] = [];
     let calculatedDamageTotal = 0;
-
-    const returnMap = new Map(returns.map((r) => [r.itemId, r]));
-    const bookingItemMap = new Map(targetBooking.items.map((bi) => [bi.item_id, bi]));
-
-    const nextBookingItems = targetBooking.items.map((bi) => {
-      const ret = returnMap.get(bi.item_id);
-      const dispatched = bi.dispatched_quantity || bi.quantity;
-      const good = Math.min(dispatched, Math.max(0, ret ? ret.returnedGood : dispatched));
-      const broken = Math.min(dispatched - good, Math.max(0, ret ? ret.returnedBroken : 0));
+    const returnLinesPayload = targetBooking.items.map((bi) => {
+      const ret = returns.find((r) =>
+        r.bookingItemId ? r.bookingItemId === bi.id : r.itemId === bi.item_id
+      );
+      const dispatched = bi.dispatched_quantity ?? bi.quantity;
+      const good = Math.min(dispatched, Math.max(0, Math.floor(Number(ret ? ret.returnedGood : dispatched) || 0)));
+      const broken = Math.min(dispatched - good, Math.max(0, Math.floor(Number(ret ? ret.returnedBroken : 0) || 0)));
       const missing = Math.max(0, dispatched - good - broken);
       const damageGrade = ret?.damageGrade || (broken > 0 ? 'broken' : 'none');
 
-      const unitCost = bi.replacement_cost_snapshot;
+      const unitCost = Number(bi.replacement_cost_snapshot) || 0;
       const brokenMultiplier = damageGrade === 'chipped' ? 0.5 : 1.0;
-      const itemDamageCost = broken * (unitCost * brokenMultiplier) + missing * unitCost;
-      calculatedDamageTotal += itemDamageCost;
+      calculatedDamageTotal += broken * (unitCost * brokenMultiplier) + missing * unitCost;
 
-      return {
-        ...bi,
-        returned_good: good,
-        returned_broken: broken,
-        returned_missing: missing,
-        damage_grade: damageGrade,
-      };
+      return { bookingItemId: bi.id, good, broken, missing, damageGrade };
     });
 
-    const cleaningEnabled = profileRef.current.cleaning_stage_enabled;
-
-    // Update stock levels
-    const nextItems = itemsRef.current.map((item) => {
-      const ret = returnMap.get(item.id);
-      if (!ret) return item;
-
-      const bi = bookingItemMap.get(item.id);
-      const dispatched = bi ? bi.dispatched_quantity || bi.quantity : 0;
-      const good = Math.min(dispatched, Math.max(0, ret.returnedGood));
-      const broken = Math.min(dispatched - good, Math.max(0, ret.returnedBroken));
-      const missing = Math.max(0, dispatched - good - broken);
-
-      const targetBucket = cleaningEnabled ? 'In cleaning' : 'In godown';
-      if (good > 0) {
-        newLedgerEntries.push({
-          id: `mov-${nowMs}-${item.id}-good`,
-          item_id: item.id,
-          item_name: item.name,
-          type: 'RETURN_GOOD',
-          quantity: good,
-          bucket_from: 'Out on rent',
-          bucket_to: targetBucket,
-          booking_id: targetBooking.id,
-          booking_number: targetBooking.booking_number,
-          user: role.toUpperCase(),
-          reason: `Returned good pieces from ${targetBooking.customer_name}`,
-          created_at: nowIso,
-        });
-      }
-
-      if (broken > 0) {
-        newLedgerEntries.push({
-          id: `mov-${nowMs}-${item.id}-broken`,
-          item_id: item.id,
-          item_name: item.name,
-          type: 'RETURN_BROKEN',
-          quantity: broken,
-          bucket_from: 'Out on rent',
-          bucket_to: 'Written off',
-          booking_id: targetBooking.id,
-          booking_number: targetBooking.booking_number,
-          user: role.toUpperCase(),
-          reason: `Damage (${ret.damageGrade || 'broken'}) returned from ${targetBooking.customer_name}`,
-          created_at: nowIso,
-        });
-      }
-
-      if (missing > 0) {
-        newLedgerEntries.push({
-          id: `mov-${nowMs}-${item.id}-missing`,
-          item_id: item.id,
-          item_name: item.name,
-          type: 'RETURN_MISSING',
-          quantity: missing,
-          bucket_from: 'Out on rent',
-          bucket_to: 'Written off',
-          booking_id: targetBooking.id,
-          booking_number: targetBooking.booking_number,
-          user: role.toUpperCase(),
-          reason: `Missing pieces on return from ${targetBooking.customer_name}`,
-          created_at: nowIso,
-        });
-      }
-
-      const newOutOnRent = Math.max(0, item.out_on_rent - dispatched);
-      const newInCleaning = cleaningEnabled ? item.in_cleaning + good : item.in_cleaning;
-      const newInGodown = !cleaningEnabled ? item.in_godown + good : item.in_godown;
-      const newWrittenOff = item.written_off + broken + missing;
-      const newTotal = item.total_quantity - (broken + missing);
-
-      const updatedItem = {
-        ...item,
-        out_on_rent: newOutOnRent,
-        in_cleaning: newInCleaning,
-        in_godown: newInGodown,
-        written_off: newWrittenOff,
-        total_quantity: Math.max(0, newTotal),
-      };
-      updatedItemsBatch.push(updatedItem);
-      return updatedItem;
-    });
-
-    saveItems(nextItems);
-    if (newLedgerEntries.length > 0) {
-      saveLedger([...newLedgerEntries, ...ledgerRef.current]);
-    }
-    if (updatedItemsBatch.length > 0 || newLedgerEntries.length > 0) {
-      void syncToPostgres('batch_stock_import', {
-        items: updatedItemsBatch,
-        movements: newLedgerEntries,
-      }).then((res) => reportSyncFailure('Failed to sync return stock updates to PostgreSQL', res));
-    }
-
+    const todayIst = getIstTodayYmd();
     let lateFee = 0;
-    const expectedReturnMs = new Date(targetBooking.expected_return_date).getTime();
-    const actualReturnMs = new Date(nowIso.split('T')[0] ?? '').getTime();
-    if (actualReturnMs > expectedReturnMs) {
+    const expectedReturnMs = new Date(targetBooking.expected_return_date || '').getTime();
+    const actualReturnMs = new Date(todayIst).getTime();
+    if (Number.isFinite(expectedReturnMs) && Number.isFinite(actualReturnMs) && actualReturnMs > expectedReturnMs) {
       const extraDays = Math.ceil((actualReturnMs - expectedReturnMs) / 86400000);
       const dailyRentSum = targetBooking.items.reduce((sum, i) => {
-        return sum + (i.rent_basis === 'per_day' ? i.quantity * i.rate_snapshot : 0);
+        const q = i.dispatched_quantity ?? i.quantity;
+        return sum + (i.rent_basis === 'per_day' ? q * (Number(i.rate_snapshot) || 0) : 0);
       }, 0);
-      lateFee = Math.round(extraDays * dailyRentSum * (profileRef.current.late_fee_multiplier || 1.0));
+      const mult = profileRef.current.late_fee_multiplier ?? 1.0;
+      lateFee = Math.round(extraDays * dailyRentSum * (Number.isFinite(mult) ? mult : 1.0));
     }
 
-    const updatedBooking: Booking = {
+    const updatedNotes = photosNote ? `${targetBooking.notes || ''}\nReturn Note: ${photosNote}`.trim() : targetBooking.notes;
+
+    const res = await syncToPostgres('return_booking', {
+      bookingId,
+      lines: returnLinesPayload,
+      actualReturnDate: todayIst,
+      damageCharge: Math.round(calculatedDamageTotal * 100) / 100,
+      lateFee,
+      signatureReturn: signature || null,
+      notes: updatedNotes ?? null,
+    });
+    if (!res.ok) {
+      setSyncError(res.error || 'Return failed.');
+      return { ok: false, error: res.error || 'Return failed.' };
+    }
+
+    const serverBooking: Booking = res.data?.booking || {
       ...targetBooking,
       status: 'Returned',
-      items: nextBookingItems,
-      returned_at: nowIso,
-      actual_return_date: nowIso.split('T')[0],
-      signature_return: signature,
-      damage_charge: calculatedDamageTotal,
+      actual_return_date: todayIst,
+      damage_charge: Math.round(calculatedDamageTotal * 100) / 100,
       late_fee: lateFee,
-      notes: photosNote ? `${targetBooking.notes || ''}\nReturn Note: ${photosNote}` : targetBooking.notes,
     };
 
-    updateBooking(bookingId, updatedBooking);
+    const refreshRes = await fetch('/api/crockery-rental/sync', { cache: 'no-store' }).catch(() => null);
+    const refreshJson = refreshRes ? await refreshRes.json().catch(() => null) : null;
+    if (refreshJson?.success && refreshJson?.data) {
+      const d = refreshJson.data;
+      if (Array.isArray(d.items)) saveItems(d.items);
+      if (Array.isArray(d.bookings)) saveBookings(d.bookings);
+      if (Array.isArray(d.ledger)) saveLedger(d.ledger);
+      setLedgerTotal(typeof d.ledgerTotal === 'number' ? d.ledgerTotal : ledgerTotal);
+      setLedgerTruncated(Boolean(d.ledgerTruncated));
+    } else {
+      saveBookings(bookingsRef.current.map((b) => (b.id === bookingId ? serverBooking : b)));
+    }
+    setSyncError(null);
 
-    // Auto-generate invoice using the freshly updated booking (includes damage_charge & late_fee)
-    return buildAndSaveInvoice(updatedBooking, 18, 0, targetBooking.discount);
+    const invoice = buildAndSaveInvoice(serverBooking, 18, 0, targetBooking.discount);
+    return { ok: true, invoice };
   };
 
   // Internal helper so returnBooking and generateInvoice share identical invoice calculation
@@ -717,20 +637,23 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     const delDate = new Date(booking.delivery_date);
     const retDate = new Date(booking.actual_return_date || booking.expected_return_date);
-    const diffDays = Math.max(1, Math.round((retDate.getTime() - delDate.getTime()) / 86400000) + 1);
+    const diffDays =
+      Number.isFinite(delDate.getTime()) && Number.isFinite(retDate.getTime())
+        ? Math.max(1, Math.round((retDate.getTime() - delDate.getTime()) / 86400000) + 1)
+        : 1;
 
-    const invoiceId = `inv-${Date.now()}`;
+    const invoiceId = makeEntityId('inv');
     const invoiceLines: InvoiceLine[] = [];
     let rentTotal = 0;
 
     booking.items.forEach((item) => {
-      const count = item.dispatched_quantity || item.quantity;
+      const count = item.dispatched_quantity ?? item.quantity;
       const days = item.rent_basis === 'per_day' ? diffDays : 1;
-      const lineAmount = count * item.rate_snapshot * days;
+      const lineAmount = Math.round(count * (Number(item.rate_snapshot) || 0) * days * 100) / 100;
       rentTotal += lineAmount;
 
       invoiceLines.push({
-        id: `il-${Date.now()}-${item.id}`,
+        id: makeEntityId('il'),
         description: item.item_name,
         particulars: item.item_name,
         hsn_sac: '997319',
@@ -815,7 +738,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       });
     }
 
-    const subtotal = rentTotal + booking.transport_charge + booking.late_fee + netDamage - disc;
+    const subtotal = Math.max(0, rentTotal + (booking.transport_charge || 0) + (booking.late_fee || 0) + netDamage - disc);
     const taxAmount = taxRate > 0 ? Math.round((subtotal * taxRate) / 100 * 100) / 100 : 0;
     const rawTotal = subtotal + taxAmount;
     const roundedTotal = Math.round(rawTotal);
@@ -827,9 +750,18 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     const nowDate = new Date();
     const shortFy = getHomesevaShortFy(nowDate);
     const fyLabel = getHomesevaYearLabel(nowDate);
-    const invNum = firm === 'someshwar'
-      ? `${currentInvoices.filter((i) => i.firm === 'someshwar').length + 28}`
-      : `${shortFy}/CCG/${currentInvoices.filter((i) => i.firm === 'homeseva').length + 377}`;
+    const maxFirmSeq = currentInvoices
+      .filter((i) => i.firm === firm)
+      .reduce((max, i) => {
+        const m = /(\d+)$/.exec((i.invoice_number || '').trim());
+        const n = m ? parseInt(m[1] || '0', 10) : 0;
+        return Number.isFinite(n) && n > max ? n : max;
+      }, firm === 'someshwar' ? 27 : 376);
+    const invNum = firm === 'someshwar' ? `${maxFirmSeq + 1}` : `${shortFy}/CCG/${maxFirmSeq + 1}`;
+    const matchedCust = customersRef.current.find(
+      (c) => (booking.customer_id && c.id === booking.customer_id) ||
+        c.name.trim().toLowerCase() === (booking.customer_name || '').trim().toLowerCase()
+    );
 
     const newInvoice: Invoice = {
       id: invoiceId,
@@ -838,10 +770,11 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       financial_year: fyLabel,
       booking_id: booking.id,
       booking_number: booking.booking_number,
+      customer_id: booking.customer_id || matchedCust?.id || undefined,
       customer_name: booking.customer_name,
       customer_phone: booking.customer_phone,
       customer_address: booking.customer_address,
-      customer_gstin: '',
+      customer_gstin: matchedCust?.gstin || '',
       consignee_name:
         booking.venue_name && booking.venue_name !== 'Venue TBD'
           ? booking.venue_name
@@ -849,7 +782,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       consignee_address: booking.venue_address || booking.customer_address,
       consignee_gstin: '',
       delivery_note: '',
-      dispatch_doc_no: `DC NO-${currentInvoices.length + 352}`,
+      dispatch_doc_no: '',
       delivery_date: booking.delivery_date,
       return_date: booking.actual_return_date || booking.expected_return_date,
       event_date: booking.event_date || booking.delivery_date,
@@ -928,37 +861,49 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     );
   };
 
-  const deleteInvoice = (id: string) => {
+  const deleteInvoice = async (id: string): Promise<{ ok: boolean; error?: string }> => {
+    const res = await syncToPostgres('delete_invoice', { id });
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to delete invoice in PostgreSQL';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    setSyncError(null);
     const next = invoicesRef.current.filter((i) => i.id !== id);
     saveInvoices(next);
-    void syncToPostgres('delete_invoice', { id }).then((res) =>
-      reportSyncFailure('Failed to delete invoice in PostgreSQL', res)
-    );
+    return { ok: true };
   };
 
-  // Record payment
-  const recordPaymentInternal = (
+  // Record payment — awaits server confirmation before mutating local state (B04, B55, B56)
+  const recordPaymentInternal = async (
     paymentData: Omit<Payment, 'id'>,
     skipBookingAdvanceIncrement: boolean = false
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const newPayment: Payment = {
       ...paymentData,
-      id: `pay-${Date.now()}`,
+      id: makeEntityId('pay'),
     };
 
-    const nextPayments = [newPayment, ...paymentsRef.current];
-    savePayments(nextPayments);
-    void syncToPostgres('record_payment', newPayment).then((res) =>
-      reportSyncFailure('Failed to record payment in PostgreSQL', res)
-    );
+    const res = await syncToPostgres('record_payment', newPayment);
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to record payment in PostgreSQL';
+      setSyncError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    setSyncError(null);
 
-    // Update booking advance_paid or balance
-    if (newPayment.direction === 'received') {
-      if (!skipBookingAdvanceIncrement) {
-        const b = bookingsRef.current.find((bk) => bk.id === newPayment.booking_id);
+    const savedPayment: Payment = res.data?.payment || newPayment;
+    const nextPayments = [savedPayment, ...paymentsRef.current];
+    savePayments(nextPayments);
+
+    // Only increment booking.advance_paid for actual booking advances (not final invoice settlements — B56)
+    if (savedPayment.direction === 'received') {
+      const isAdvancePayment = !savedPayment.invoice_id && (savedPayment.notes || '').toLowerCase().includes('advance');
+      if (!skipBookingAdvanceIncrement && isAdvancePayment) {
+        const b = bookingsRef.current.find((bk) => bk.id === savedPayment.booking_id);
         if (b) {
           updateBooking(b.id, {
-            advance_paid: (b.advance_paid || 0) + newPayment.amount,
+            advance_paid: (b.advance_paid || 0) + savedPayment.amount,
           });
         }
       }
@@ -966,21 +911,22 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       // Update invoice balance_due (supports booking-backed, direct invoice #, or FIFO on-account)
       const { nextInvoices, updatedInvoices } = applyPaymentToInvoices(
         invoicesRef.current,
-        newPayment
+        savedPayment
       );
       if (updatedInvoices.length > 0) {
         saveInvoices(nextInvoices);
         for (const updatedInvoice of updatedInvoices) {
-          void syncToPostgres('upsert_invoice', updatedInvoice).then((res) =>
-            reportSyncFailure('Failed to update invoice balance in PostgreSQL', res)
+          void syncToPostgres('upsert_invoice', updatedInvoice).then((invRes) =>
+            reportSyncFailure('Failed to update invoice balance in PostgreSQL', invRes)
           );
         }
       }
     }
+    return { ok: true };
   };
 
-  const recordPayment = (paymentData: Omit<Payment, 'id'>) => {
-    recordPaymentInternal(paymentData, false);
+  const recordPayment = (paymentData: Omit<Payment, 'id'>): Promise<{ ok: boolean; error?: string }> => {
+    return recordPaymentInternal(paymentData, false);
   };
 
   // Add Item (with optional Opening Quantity defaulting to 0)
@@ -1124,13 +1070,15 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     return { ok: true };
   };
 
-  // Wash done: moves from In Cleaning to In Godown (atomic state + DB write)
+  // Wash done: moves from In Cleaning to In Godown (integer-bounded — B57)
   const markWashed = (itemId: string, quantity: number) => {
     const currentItems = itemsRef.current;
     const item = currentItems.find((i) => i.id === itemId);
     if (!item || item.in_cleaning <= 0) return;
 
-    const actualQty = Math.min(item.in_cleaning, Math.max(0, quantity));
+    const parsed = Number(quantity);
+    if (!Number.isFinite(parsed)) return;
+    const actualQty = Math.min(item.in_cleaning, Math.max(0, Math.floor(parsed)));
     if (actualQty <= 0) return;
 
     const updatedItem: Item = {
@@ -1142,7 +1090,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     saveItems(nextItems);
 
     const movement: StockMovement = {
-      id: `mov-${Date.now()}-${item.id}`,
+      id: makeEntityId('mov'),
       item_id: item.id,
       item_name: item.name,
       type: 'WASH_DONE',
@@ -1229,7 +1177,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     return newCustomer;
   };
 
-  // Update Customer
+  // Update Customer — rolls back cleanly on DB failure (B04)
   const updateCustomer = async (customer: Customer): Promise<{ ok: boolean; error?: string }> => {
     const normalized: Customer = {
       ...customer,
@@ -1241,14 +1189,17 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       gstin: customer.gstin?.trim().toUpperCase() || undefined,
       notes: customer.notes?.trim() || undefined,
     };
-    const nextCustomers = customersRef.current.map((c) => (c.id === normalized.id ? normalized : c));
+    const previousCustomers = customersRef.current;
+    const nextCustomers = previousCustomers.map((c) => (c.id === normalized.id ? normalized : c));
     saveCustomers(nextCustomers);
     const res = await syncToPostgres('upsert_customer', normalized);
     if (!res.ok) {
+      saveCustomers(previousCustomers);
       const errMsg = res.error || 'Failed to update customer';
       setSyncError(errMsg);
       return { ok: false, error: errMsg };
     }
+    setSyncError(null);
     return { ok: true };
   };
 
@@ -1385,6 +1336,9 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       payments,
       packages,
       syncError,
+      isLoading,
+      ledgerTotal,
+      ledgerTruncated,
       getAvailableStock,
       createBooking,
       updateBooking,
@@ -1425,6 +1379,9 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       payments,
       packages,
       syncError,
+      isLoading,
+      ledgerTotal,
+      ledgerTruncated,
       getAvailableStock,
     ]
   );

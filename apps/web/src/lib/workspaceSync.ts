@@ -5,11 +5,14 @@
  */
 export class WorkspaceSyncClient<T extends Record<string, any>> {
   private inMemoryCache: T;
+  private initialData: T;
   private storageKey: string;
   private businessSlug: string;
   private section: string;
   private isPushing = false;
   private pendingPush = false;
+  private isDirty = false;
+  private lastUpdatedAt: string | null = null;
   private isDestroyed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryAttempt = 0;
@@ -23,17 +26,22 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
     this.businessSlug = businessSlug;
     this.storageKey = storageKey;
     this.section = section;
+    this.initialData = { ...initialData };
     this.inMemoryCache = { ...initialData };
     this.hydrateFromStorage();
   }
 
   private ensureLifecycleListeners() {
     if (typeof window === 'undefined' || this.onlineHandler) return;
-    // Lifecycle Listener 1: Internet Reconnect Recovery
+    // Lifecycle Listener 1: Sequence push BEFORE pull on reconnect so offline edits are never clobbered (B74)
     this.onlineHandler = () => {
       if (this.subscribers.length === 0) return;
-      void this.pushToRemote();
-      void this.syncFromRemote();
+      void (async () => {
+        if (this.isDirty || this.pendingPush) {
+          await this.pushToRemote();
+        }
+        await this.syncFromRemote();
+      })();
     };
     window.addEventListener('online', this.onlineHandler);
 
@@ -121,35 +129,39 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
    */
   async syncFromRemote(): Promise<void> {
     if (typeof window === 'undefined' || this.isDestroyed) return;
+    // Never overwrite unsaved local offline edits (B74)
+    if (this.isDirty || this.isPushing || this.pendingPush) return;
     try {
       const res = await fetch(`/api/business/${this.businessSlug}/sync?section=${encodeURIComponent(this.section)}`, {
         method: 'GET',
         headers: { 'Content-Type': 'application/json' },
       });
-      if (this.isDestroyed) return;
+      if (this.isDestroyed || this.isDirty || this.isPushing || this.pendingPush) return;
       if (res.ok) {
         const json = await res.json();
-        if (this.isDestroyed) return;
-        if (json.success && json.data) {
-          const remoteData = json.data;
-          const hasRemoteData = Object.values(remoteData).some(
-            (v: any) =>
-              (Array.isArray(v) && v.length > 0) ||
-              (v && typeof v === 'object' && Object.keys(v).length > 0)
-          );
-          const hasLocalData = Object.values(this.inMemoryCache).some(
-            (v: any) =>
-              (Array.isArray(v) && v.length > 0) ||
-              (v && typeof v === 'object' && Object.keys(v).length > 0)
-          );
-
-          if (hasRemoteData) {
-            this.inMemoryCache = { ...this.inMemoryCache, ...remoteData };
-            this.persistLocal();
-            this.notify();
-          } else if (hasLocalData) {
-            await this.pushToRemote();
+        if (this.isDestroyed || this.isDirty || this.isPushing || this.pendingPush) return;
+        if (json.success) {
+          if (typeof json.updatedAt === 'string') {
+            this.lastUpdatedAt = json.updatedAt;
           }
+          if (json.data === null || json.data === undefined) {
+            // Remote row does not exist yet: seed with current local/initial data (B75)
+            const hasLocalData = Object.values(this.inMemoryCache).some(
+              (v: any) =>
+                (Array.isArray(v) && v.length > 0) ||
+                (v && typeof v === 'object' && Object.keys(v).length > 0)
+            );
+            if (hasLocalData) {
+              await this.pushToRemote();
+            }
+            return;
+          }
+
+          // Remote row exists authoritatively — replace cache cleanly so remotely deleted items don't resurrect (B75)
+          const remoteData = json.data as Partial<T>;
+          this.inMemoryCache = { ...this.initialData, ...remoteData } as T;
+          this.persistLocal();
+          this.notify();
         }
       }
     } catch {
@@ -175,14 +187,28 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
     this.isPushing = true;
     let shouldRetry = false;
     try {
+      const bodyPayload: Record<string, unknown> = {
+        section: this.section,
+        data: this.inMemoryCache,
+      };
+      if (this.lastUpdatedAt) {
+        bodyPayload.expectedUpdatedAt = this.lastUpdatedAt;
+      }
       const res = await fetch(`/api/business/${this.businessSlug}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ section: this.section, data: this.inMemoryCache }),
+        body: JSON.stringify(bodyPayload),
       });
 
       if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && typeof json.updatedAt === 'string') {
+          this.lastUpdatedAt = json.updatedAt;
+        }
         this.retryAttempt = 0;
+        if (!this.pendingPush) {
+          this.isDirty = false;
+        }
       } else {
         // Retry only on transient server/rate-limit/timeout statuses, never on 400/401/403/404
         const isTransient = res.status >= 500 || res.status === 408 || res.status === 429;
@@ -221,6 +247,7 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
   setData(updater: (prev: T) => T | void) {
     if (this.isDestroyed) return;
     this.retryAttempt = 0;
+    this.isDirty = true;
     const updated = updater(this.inMemoryCache);
     if (updated !== undefined) {
       this.inMemoryCache = updated;

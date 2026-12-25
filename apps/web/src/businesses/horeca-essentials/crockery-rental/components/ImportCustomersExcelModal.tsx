@@ -158,8 +158,10 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
           return;
         }
 
-        let tag: 'regular' | 'caterer' | 'blacklisted' = 'regular';
-        if (rawTag.includes('caterer') || rawTag.includes('banquet') || rawTag.includes('hall')) {
+        let tag: 'regular' | 'caterer' | 'blacklisted' | 'vip' = 'regular';
+        if (rawTag.includes('vip')) {
+          tag = 'vip';
+        } else if (rawTag.includes('caterer') || rawTag.includes('banquet') || rawTag.includes('hall')) {
           tag = 'caterer';
         } else if (rawTag.includes('black') || rawTag.includes('block')) {
           tag = 'blacklisted';
@@ -190,7 +192,20 @@ export const ImportCustomersExcelModal: React.FC<ImportCustomersExcelModalProps>
 
   const handleConfirmImport = () => {
     if (parsedCustomers.length === 0) return;
-    onImportSuccess(parsedCustomers);
+    // Deduplicate within file by normalized phone or name (B59)
+    const seen = new Set<string>();
+    const deduped = parsedCustomers.filter((c) => {
+      const digits = (c.phone || '').replace(/\D/g, '').slice(-10);
+      const key = digits.length >= 10 ? `p:${digits}` : `n:${c.name.trim().toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    onImportSuccess(deduped);
+    setSelectedFile(null);
+    setParsedCustomers([]);
+    setErrors([]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     onClose();
   };
 

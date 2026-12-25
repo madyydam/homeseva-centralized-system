@@ -3,18 +3,35 @@ import bcrypt from 'bcryptjs';
 import { cookies } from 'next/headers';
 import { prisma } from '@homeseva/db';
 import { signSession, SUPER_ADMIN_COOKIE, ONE_MONTH_SESSION_SECONDS } from '../../../../../lib/authSession';
+import {
+  asNonEmptyString,
+  asString,
+  checkRateLimit,
+  getClientIp,
+  isHttpsRequest,
+  resetRateLimit,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { username, password, pin4, pin8 } = body;
+    const ip = getClientIp(req);
+    const body = await req.json().catch(() => ({}));
+    const u = asNonEmptyString(body?.username);
+    const p = asString(body?.password);
+    const p4 = asNonEmptyString(body?.pin4);
+    const p8 = asNonEmptyString(body?.pin8);
 
-    const u = (username || '').trim();
-    const p = (password || '').trim();
-    const p4 = (pin4 || '').trim();
-    const p8 = (pin8 || '').trim();
+    const rlKey = `sa_login:${ip}`;
+    const rl = checkRateLimit(rlKey, 5, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many login attempts from this IP. Please retry in ${rl.retryAfterSeconds} second(s).` },
+        { status: 429 }
+      );
+    }
 
     if (!u || !p || !p4 || !p8) {
       return NextResponse.json(
@@ -36,41 +53,18 @@ export async function POST(req: NextRequest) {
     }
 
     const expectedUsername = adminRecord.username;
-    const expectedPassHash = adminRecord.passwordHash;
-    const expectedPin4Hash = adminRecord.pin4Hash;
-    const expectedPin8Hash = adminRecord.pin8Hash;
-
-    // Check lockout
-    if (adminRecord.lockedUntil) {
-      const lockExpiry = new Date(adminRecord.lockedUntil).getTime();
-      const now = Date.now();
-      if (lockExpiry > now) {
-        const remainingSeconds = Math.max(1, Math.ceil((lockExpiry - now) / 1000));
-        const timeMsg = remainingSeconds >= 60
-          ? `${Math.ceil(remainingSeconds / 60)} minute(s)`
-          : `${remainingSeconds} second(s)`;
-        return NextResponse.json(
-          { success: false, error: `Account locked due to 5 failed attempts. Please retry in ${timeMsg}.` },
-          { status: 403 }
-        );
-      }
-    }
-
     const isUserMatch = u.toLowerCase() === expectedUsername.toLowerCase();
-    const isPassMatch = await bcrypt.compare(p, expectedPassHash).catch(() => false);
-    const isPin4Match = await bcrypt.compare(p4, expectedPin4Hash).catch(() => false);
-    const isPin8Match = await bcrypt.compare(p8, expectedPin8Hash).catch(() => false);
+    const isPassMatch = await bcrypt.compare(p, adminRecord.passwordHash).catch(() => false);
+    const isPin4Match = await bcrypt.compare(p4, adminRecord.pin4Hash).catch(() => false);
+    const isPin8Match = await bcrypt.compare(p8, adminRecord.pin8Hash).catch(() => false);
 
     if (!isUserMatch || !isPassMatch || !isPin4Match || !isPin8Match) {
-      const newAttempts = (adminRecord.failedAttempts || 0) + 1;
-      const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-      if (newAttempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 1 * 60 * 1000);
-      }
-      await prisma.superAdminCredentials.update({
+      // Atomic failedAttempts increment without globally DoS-locking the primary Super Admin account
+      // (per-IP rate limit blocks brute-force while keeping legitimate admin logins usable).
+      await prisma.superAdminCredentials.updateMany({
         where: { id: 'primary' },
-        data: updatePayload,
-      });
+        data: { failedAttempts: { increment: 1 } },
+      }).catch(() => {});
 
       return NextResponse.json(
         { success: false, error: 'Authentication failed. One or more factors did not match.' },
@@ -78,7 +72,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Success! Reset failed attempts
+    // Success! Reset failed attempts and IP limiter
+    resetRateLimit(rlKey);
     await prisma.superAdminCredentials.update({
       where: { id: 'primary' },
       data: { failedAttempts: 0, lockedUntil: null },
@@ -89,9 +84,10 @@ export async function POST(req: NextRequest) {
       sub: expectedUsername,
       role: 'SUPER_ADMIN',
       isSuperAdmin: true,
+      tv: adminRecord.tokenVersion ?? 0,
     }, ONE_MONTH_SESSION_SECONDS);
 
-    const isHttps = req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';
+    const isHttps = isHttpsRequest(req);
     const cookieOptions = {
       httpOnly: true,
       secure: isHttps,
@@ -108,8 +104,7 @@ export async function POST(req: NextRequest) {
     });
     res.cookies.set(SUPER_ADMIN_COOKIE, token, cookieOptions);
     return res;
-  } catch (err: any) {
-    console.error('Super Admin login error:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'super-admin/login', 'Authentication failed due to a server error.');
   }
 }

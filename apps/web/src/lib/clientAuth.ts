@@ -75,7 +75,7 @@ export function getLastActiveSubcompany(): ActiveSubcompanySession | null {
  * 2. Clears all client localStorage credentials and saved sub-companies
  * 3. Redirects to the sub-company signin page or root portal
  */
-export async function logoutUser(businessSlug?: string) {
+export async function logoutUser(businessSlug?: string, redirectTo?: string) {
   try {
     await fetch('/api/auth/logout', { method: 'POST' });
   } catch (err) {
@@ -89,16 +89,23 @@ export async function logoutUser(businessSlug?: string) {
       if (businessSlug) {
         localStorage.removeItem(`homeseva_session_${businessSlug}`);
       }
-      // Also clear any other business session keys
+      // Clear all app session and workspace DB caches across account switches (B76)
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
-        if (key && key.startsWith('homeseva_session_')) {
+        if (
+          key &&
+          (key.startsWith('homeseva_session_') ||
+            key.startsWith('homeseva_db_') ||
+            key.startsWith('homeseva_crockery_') ||
+            key.startsWith('crockery_') ||
+            key.startsWith('homeseva_workspace_'))
+        ) {
           localStorage.removeItem(key);
         }
       }
     } catch {}
 
-    const target = businessSlug ? `/signin/${businessSlug}` : '/';
+    const target = redirectTo || (businessSlug ? `/signin/${businessSlug}` : '/');
     window.location.href = target;
   }
 }

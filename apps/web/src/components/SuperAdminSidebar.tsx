@@ -25,8 +25,7 @@ export function SuperAdminSidebar({ activeTab }: SuperAdminSidebarProps) {
   const { isSidebarCollapsed: isCollapsed, toggleSidebar } = useSidebarCollapse();
 
   const handleSignOut = async () => {
-    await logoutUser();
-    router.push('/super-admin/signin');
+    await logoutUser(undefined, '/super-admin/signin');
   };
 
   const navItems = [

@@ -361,8 +361,9 @@ export const ItemsView: React.FC = () => {
         ) : (
           filteredItems.map((item) => {
             const isLowStock = item.in_godown <= (item.low_stock_threshold ?? 50);
-            const godownStacks = Math.floor(item.in_godown / item.pack_size);
-            const godownLoose = item.in_godown % item.pack_size;
+            const safePackSize = item.pack_size && item.pack_size > 0 ? item.pack_size : 1;
+            const godownStacks = Math.floor(item.in_godown / safePackSize);
+            const godownLoose = item.in_godown % safePackSize;
 
             // Visual percentage distribution bar (handles total_quantity === 0 & written_off === 0 cleanly)
             const { pctGodown, pctRented, pctClean, pctLost } = computeStockDistributionPercents(item);

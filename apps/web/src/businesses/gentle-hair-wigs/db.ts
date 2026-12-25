@@ -152,31 +152,54 @@ export class GentleHairWigsDatabase {
         }
       }
 
-      // 3. Sync Studio Operations from PostgreSQL (Orders, Measurements, Appointments, Tasks, etc.)
+      // 3. Sync Studio Operations from PostgreSQL partitioned per studioSlug (B62)
       if (syncRes.status === 'fulfilled' && syncRes.value.ok) {
         const syncData = await syncRes.value.json();
         if (syncData.success && syncData.data) {
           const d = syncData.data;
-          const branches = ['viman-nagar', 'ravet', 'kolhapur', ...this.customStudios.map((s) => s.slug)];
+          const branchSet = new Set<string>([
+            'viman-nagar',
+            'ravet',
+            'kolhapur',
+            ...this.customStudios.map((s) => s.slug),
+          ]);
+          const collectSlugs = (arr: unknown) => {
+            if (!Array.isArray(arr)) return;
+            for (const item of arr) {
+              const s = (item as any)?.studioSlug;
+              if (typeof s === 'string' && s.trim()) branchSet.add(s.trim());
+            }
+          };
+          collectSlugs(d.orders);
+          collectSlugs(d.measurements);
+          collectSlugs(d.appointments);
+          collectSlugs(d.inventory);
+          collectSlugs(d.invoices);
+          collectSlugs(d.assets);
+          collectSlugs(d.dailyTasks);
+          collectSlugs(d.callLogs);
+          collectSlugs(d.financeTransactions);
 
-          branches.forEach((branch) => {
+          const forBranch = <T,>(arr: unknown, branch: string): T[] => {
+            if (!Array.isArray(arr)) return [];
+            return arr.filter((item) => ((item as any)?.studioSlug || 'viman-nagar') === branch) as T[];
+          };
+
+          branchSet.forEach((branch) => {
             if (!this.inMemoryCache[branch]) {
               this.inMemoryCache[branch] = createDefaultBranchData();
             }
             const cache = this.inMemoryCache[branch]!;
 
-            // Merge server-backed records
-            cache.orders = Array.isArray(d.orders) ? d.orders : cache.orders;
-            cache.measurements = Array.isArray(d.measurements) ? d.measurements : cache.measurements;
-            cache.appointments = Array.isArray(d.appointments) ? d.appointments : cache.appointments;
-            cache.inventory = Array.isArray(d.inventory) ? d.inventory : cache.inventory;
-            cache.invoices = Array.isArray(d.invoices) ? d.invoices : cache.invoices;
-            cache.assets = Array.isArray(d.assets) ? d.assets : cache.assets;
-            cache.dailyTasks = Array.isArray(d.dailyTasks) ? d.dailyTasks : cache.dailyTasks;
-            cache.callLogs = Array.isArray(d.callLogs) ? d.callLogs : cache.callLogs;
-            cache.financeTransactions = Array.isArray(d.financeTransactions)
-              ? d.financeTransactions
-              : cache.financeTransactions;
+            cache.orders = forBranch<OrderItem>(d.orders, branch);
+            cache.measurements = forBranch<MeasurementItem>(d.measurements, branch);
+            cache.appointments = forBranch<AppointmentItem>(d.appointments, branch);
+            cache.inventory = forBranch<InventoryItem>(d.inventory, branch);
+            cache.invoices = forBranch<InvoiceItem>(d.invoices, branch);
+            cache.assets = forBranch<AssetRegisterItem>(d.assets, branch);
+            cache.dailyTasks = forBranch<DailyTaskItem>(d.dailyTasks, branch);
+            cache.callLogs = forBranch<ClientCallLogItem>(d.callLogs, branch);
+            cache.financeTransactions = forBranch<FinanceTransactionItem>(d.financeTransactions, branch);
             cache.crmLeads = [...this.centralCrmLeads];
 
             this.persist(branch);
@@ -199,14 +222,20 @@ export class GentleHairWigsDatabase {
     if (typeof window === 'undefined') return;
     this.isHydrated = true;
     try {
-      // 1. Purge all legacy mock data keys across all past versions
+      // 1. Purge only explicitly enumerated legacy mock keys (preserve current v10, v3_postgres & branch caches — B63)
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key && (key.startsWith('homeseva_gentle_hair_wigs_') || key.startsWith('homeseva_db_gentle_hair_wigs_'))) {
-          if (!key.includes('_v10_')) {
-            keysToRemove.push(key);
-          }
+        if (!key) continue;
+        if (
+          key === CENTRAL_CRM_STORAGE_KEY ||
+          key === CUSTOM_STUDIOS_STORAGE_KEY ||
+          key.startsWith(DB_STORAGE_PREFIX)
+        ) {
+          continue;
+        }
+        if (key.startsWith('homeseva_gentle_hair_wigs_')) {
+          keysToRemove.push(key);
         }
       }
       keysToRemove.forEach((k) => {
@@ -558,13 +587,14 @@ export class GentleHairWigsDatabase {
     this.notifySubscribers();
 
     if (typeof window !== 'undefined' && updatedTask) {
+      const taskToSync = updatedTask as DailyTaskItem;
       fetch('/api/gentle-hair-wigs/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           entity: 'dailyTask',
           studioSlug: branch,
-          item: updatedTask,
+          item: { ...taskToSync, completedAt: taskToSync.completedAt ?? null },
         }),
       }).catch((err) => console.warn('Deferred task toggle sync:', err));
     }
@@ -733,8 +763,8 @@ export class GentleHairWigsDatabase {
     const targetStudioSlug = lead.studioSlug || 'viman-nagar';
     const targetStudio = studios.find((s) => s.slug === targetStudioSlug) || studios[0]!;
 
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
-    const localId = lead.id || `lead_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const localId = lead.id || `lead_${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`}`;
     const newLead: CrmLeadItem = {
       id: localId,
       srNo: this.centralCrmLeads.length + 1,
@@ -776,17 +806,27 @@ export class GentleHairWigsDatabase {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newLead),
       })
-        .then((res) => res.json())
-        .then((resData) => {
-          if (resData.success && resData.lead?.id) {
+        .then(async (res) => {
+          const resData = await res.json().catch(() => null);
+          if (res.ok && resData?.success && resData.lead?.id) {
             const found = this.centralCrmLeads.find((l) => l.id === localId);
-            if (found) {
+            if (found && found.id !== resData.lead.id) {
               found.id = resData.lead.id;
               this.persistCentralCrm();
+              this.notifySubscribers();
             }
+          } else if (!res.ok || (resData && !resData.success)) {
+            this.centralCrmLeads = this.centralCrmLeads.filter((l) => l.id !== localId);
+            this.centralCrmLeads.forEach((item, idx) => {
+              item.srNo = idx + 1;
+            });
+            this.persistCentralCrm();
+            this.notifySubscribers();
           }
         })
-        .catch((err) => console.warn('Deferred lead POST sync:', err));
+        .catch((err) => {
+          console.warn('Deferred lead POST sync:', err);
+        });
     }
 
     return newLead;
@@ -817,9 +857,9 @@ export class GentleHairWigsDatabase {
       const targetStudioSlug = lead.studioSlug || 'viman-nagar';
       const targetStudio = studios.find((s) => s.slug === targetStudioSlug) || studios[0]!;
 
-      const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+      const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const newLead: CrmLeadItem = {
-        id: lead.id || `lead_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        id: lead.id || `lead_${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`}`,
         srNo: 0,
         telecallerId: lead.telecallerId || undefined,
         telecallerName: lead.telecallerName || undefined,
@@ -856,15 +896,23 @@ export class GentleHairWigsDatabase {
     this.notifySubscribers();
 
     if (typeof window !== 'undefined') {
+      const tempIds = new Set(createdLeads.map((l) => l.id));
       fetch('/api/gentle-hair-wigs/crm-leads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(createdLeads),
       })
-        .then((res) => res.json())
-        .then((resData) => {
-          if (resData.success) {
+        .then(async (res) => {
+          const resData = await res.json().catch(() => null);
+          if (res.ok && resData?.success) {
             this.syncFromDatabase();
+          } else if (!res.ok || (resData && !resData.success)) {
+            this.centralCrmLeads = this.centralCrmLeads.filter((l) => !tempIds.has(l.id));
+            this.centralCrmLeads.forEach((item, idx) => {
+              item.srNo = idx + 1;
+            });
+            this.persistCentralCrm();
+            this.notifySubscribers();
           }
         })
         .catch((err) => console.warn('Deferred batch POST sync:', err));
@@ -878,15 +926,19 @@ export class GentleHairWigsDatabase {
       this.hydrateFromStorage();
     }
     const studios = this.getStudiosList();
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const previous = this.centralCrmLeads.find((l) => l.id === leadId);
+    let effectivePayload: Partial<CrmLeadItem> = { ...updates, updatedAt: updates.updatedAt || todayYMD };
+
     this.centralCrmLeads = this.centralCrmLeads.map((item) => {
       if (item.id !== leadId) return item;
 
-      const effectiveUpdates = { ...updates, updatedAt: updates.updatedAt || todayYMD };
+      const effectiveUpdates: Partial<CrmLeadItem> = { ...updates, updatedAt: updates.updatedAt || todayYMD };
       const effectiveStatus = updates.status !== undefined ? updates.status : item.status;
       if (effectiveStatus !== 'Follow-up') {
         effectiveUpdates.nextFollowUpDate = '';
       }
+      effectivePayload = effectiveUpdates;
 
       const merged = { ...item, ...effectiveUpdates };
       if (updates.studioSlug && !updates.studioName) {
@@ -899,11 +951,23 @@ export class GentleHairWigsDatabase {
     this.notifySubscribers();
 
     if (typeof window !== 'undefined') {
+      const normalizedPatch: Record<string, unknown> = { id: leadId, ...effectivePayload };
+      if (normalizedPatch.nextFollowUpDate === undefined) {
+        delete normalizedPatch.nextFollowUpDate;
+      }
       fetch('/api/gentle-hair-wigs/crm-leads', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: leadId, ...updates, updatedAt: todayYMD }),
-      }).catch((err) => console.warn('Deferred PATCH sync:', err));
+        body: JSON.stringify(normalizedPatch),
+      })
+        .then((res) => {
+          if (!res.ok && previous) {
+            this.centralCrmLeads = this.centralCrmLeads.map((l) => (l.id === leadId ? previous : l));
+            this.persistCentralCrm();
+            this.notifySubscribers();
+          }
+        })
+        .catch((err) => console.warn('Deferred PATCH sync:', err));
     }
   }
 
@@ -911,7 +975,8 @@ export class GentleHairWigsDatabase {
     if (!this.isHydrated && typeof window !== 'undefined') {
       this.hydrateFromStorage();
     }
-    this.centralCrmLeads = this.centralCrmLeads.filter((item) => item.id !== leadId);
+    const snapshot = this.centralCrmLeads;
+    this.centralCrmLeads = snapshot.filter((item) => item.id !== leadId);
     this.centralCrmLeads.forEach((item, idx) => {
       item.srNo = idx + 1;
     });
@@ -921,7 +986,15 @@ export class GentleHairWigsDatabase {
     if (typeof window !== 'undefined') {
       fetch(`/api/gentle-hair-wigs/crm-leads?id=${encodeURIComponent(leadId)}`, {
         method: 'DELETE',
-      }).catch((err) => console.warn('Deferred DELETE sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) {
+            this.centralCrmLeads = snapshot;
+            this.persistCentralCrm();
+            this.notifySubscribers();
+          }
+        })
+        .catch((err) => console.warn('Deferred DELETE sync:', err));
     }
   }
 

@@ -91,16 +91,17 @@ export default function HsRealEstateDashboard({
   const handleCreateLease = (e: React.FormEvent) => {
     e.preventDefault();
     if (!leaseTenant.trim()) return;
+    const uid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 8).toUpperCase() : String(Date.now()).slice(-6);
     const newLease: TenantLeaseAgreementItem = {
-      id: `LSE-${String(data.leases.length + 1).padStart(3, '0')}`,
-      leaseRef: `LSE/2026/${String(data.leases.length + 101)}`,
+      id: `LSE-${uid}`,
+      leaseRef: `LSE/${new Date().getFullYear()}/${uid}`,
       tenantName: leaseTenant.trim(),
-      propertyCode: leaseProp || (data.properties[0]?.propertyCode ?? 'HS-RE-101'),
-      phone: leasePhone.trim() || '+91 99220 55667',
+      propertyCode: leaseProp || (data.properties[0]?.propertyCode ?? ''),
+      phone: leasePhone.trim(),
       leaseStart: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-      leaseExpiry: 'Dec 2029',
-      monthlyRent: Number(leaseRent) || 0,
-      securityDeposit: Number(leaseDeposit) || 0,
+      leaseExpiry: '',
+      monthlyRent: Math.max(0, Number(leaseRent) || 0),
+      securityDeposit: Math.max(0, Number(leaseDeposit) || 0),
       lockInPeriodMonths: 36,
       status: 'Active Lease',
     };

@@ -19,7 +19,12 @@ export class AuthController {
   @Post('signout')
   @HttpCode(200)
   async signOut(@Res({ passthrough: true }) res: Response) {
-    res.clearCookie(process.env['AUTH_COOKIE_NAME'] ?? 'homeseva_session');
+    res.clearCookie(process.env['AUTH_COOKIE_NAME'] ?? 'homeseva_session', {
+      httpOnly: true,
+      secure: process.env['NODE_ENV'] === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
     return { success: true };
   }
 }

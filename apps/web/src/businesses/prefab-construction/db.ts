@@ -72,10 +72,13 @@ export class PrefabConstructionDatabase {
   }
 
   updateReceivedBOQ(itemId: string, addQty: number) {
+    const delta = Number(addQty);
+    if (!Number.isFinite(delta) || delta <= 0) return;
     this.syncClient.setData((current) => {
       current.boqList = current.boqList.map((i) => {
         if (i.id !== itemId) return i;
-        return { ...i, quantityReceived: i.quantityReceived + addQty };
+        const maxQty = Number.isFinite(i.quantityRequired) && i.quantityRequired > 0 ? i.quantityRequired : Infinity;
+        return { ...i, quantityReceived: Math.min(maxQty, Math.max(0, (i.quantityReceived || 0) + delta)) };
       });
     });
   }

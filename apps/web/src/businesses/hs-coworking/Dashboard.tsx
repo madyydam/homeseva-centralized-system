@@ -74,14 +74,15 @@ export default function HsCoworkingDashboard({
   const handleCreateMember = (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim()) return;
+    const uid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 8).toUpperCase() : String(Date.now()).slice(-6);
     const newMember: CoworkingMemberItem = {
-      id: `MEM-${String(data.members.length + 1).padStart(3, '0')}`,
-      memberCode: `HS-CW-${String(data.members.length + 101)}`,
+      id: `MEM-${uid}`,
+      memberCode: `HS-CW-${uid}`,
       name: mName.trim(),
       company: mCompany.trim() || 'Independent Consultant',
-      phone: '+91 98222 33445',
+      phone: '',
       planType: mPlan,
-      monthlyFee: Number(mFee) || 0,
+      monthlyFee: Math.max(0, Number(mFee) || 0),
       startDate: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
       status: 'Active Member',
     };

@@ -179,14 +179,13 @@ export default function SuperAdminSignInPage() {
     if (field === 'password') setPassword(val);
     if (field === 'pin4') setPin4(val.replace(/\D/g, '').slice(0, 4));
     if (field === 'pin8') setPin8(val.replace(/\D/g, '').slice(0, 8));
-
+    // Security hardening (B16/B23): never fire pre-submit per-keystroke verify-field probes.
+    // All 4 factors are verified atomically on form submit.
     if (timerRefs.current[field]) {
       clearTimeout(timerRefs.current[field]!);
+      timerRefs.current[field] = null;
     }
-
-    timerRefs.current[field] = setTimeout(() => {
-      verifyField(field, val);
-    }, 700);
+    setErrorMsg('');
   };
 
   const unlockedCount = [locks.username.unlocked, locks.password.unlocked, locks.pin4.unlocked, locks.pin8.unlocked].filter(Boolean).length;
@@ -949,7 +948,7 @@ export default function SuperAdminSignInPage() {
                       required
                       value={resetForm.username}
                       onChange={(e) => setResetForm({ ...resetForm, username: e.target.value })}
-                      placeholder="e.g. madyydam"
+                      placeholder="Enter root username"
                       className="w-full rounded-xl border border-slate-800 bg-slate-900 py-2 px-3 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500 font-mono"
                     />
                   </div>

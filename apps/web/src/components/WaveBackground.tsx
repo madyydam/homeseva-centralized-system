@@ -46,8 +46,9 @@ export default function WaveBackground() {
     const handleResize = () => {
       if (!canvas) return;
       dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      width = window.innerWidth;
-      height = window.innerHeight;
+      width = Math.max(0, window.innerWidth);
+      height = Math.max(0, window.innerHeight);
+      if (width === 0 || height === 0) return;
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
@@ -67,7 +68,9 @@ export default function WaveBackground() {
     let lastTime = performance.now();
 
     const render = (currentTime: number) => {
-      if (!isVisible) {
+      animId = 0;
+      if (!isVisible) return;
+      if (width <= 0 || height <= 0) {
         animId = requestAnimationFrame(render);
         return;
       }
@@ -164,11 +167,17 @@ export default function WaveBackground() {
       animId = requestAnimationFrame(render);
     };
 
-    // Pause when page is hidden to save battery/CPU, resume seamlessly
+    // Pause rAF loop completely when page is hidden; resume cleanly when visible (B85)
     const handleVisibilityChange = () => {
       isVisible = !document.hidden;
       if (isVisible) {
         lastTime = performance.now();
+        if (!animId) {
+          animId = requestAnimationFrame(render);
+        }
+      } else if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);

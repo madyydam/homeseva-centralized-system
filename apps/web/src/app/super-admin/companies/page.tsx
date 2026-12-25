@@ -92,11 +92,13 @@ export default function CompaniesPage() {
 
   const generateRandomCredentials = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*';
+    const bytes = new Uint32Array(13);
+    crypto.getRandomValues(bytes);
     let p = '';
     for (let i = 0; i < 12; i++) {
-      p += chars.charAt(Math.floor(Math.random() * chars.length));
+      p += chars.charAt(bytes[i]! % chars.length);
     }
-    const pinVal = Math.floor(1000 + Math.random() * 9000).toString();
+    const pinVal = (1000 + (bytes[12]! % 9000)).toString();
     setNewPassword(p);
     setNewPin(pinVal);
     setShowNewPass(true);
@@ -159,25 +161,34 @@ export default function CompaniesPage() {
     fetchCompanies();
   }, [fetchCompanies]);
 
-  // 2. Fetch members when selectedCompany or selectedRole changes
+  // 2. Fetch members when selectedCompany or selectedRole changes (with AbortController — B34)
   useEffect(() => {
     if (!selectedCompany || !selectedRole) {
       setMembers([]);
       return;
     }
+    const controller = new AbortController();
     setIsLoadingMembers(true);
     const roleId = selectedRole.role || selectedRole.label;
-    fetch(`/api/members?businessId=${selectedCompany.businessId}&roleId=${encodeURIComponent(roleId)}`)
+    fetch(`/api/members?businessId=${selectedCompany.businessId}&roleId=${encodeURIComponent(roleId)}`, {
+      signal: controller.signal,
+    })
       .then((r) => r.json())
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data.success) {
           setMembers(data.members || []);
         } else {
           setMembers([]);
         }
       })
-      .catch(() => setMembers([]))
-      .finally(() => setIsLoadingMembers(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') setMembers([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingMembers(false);
+      });
+    return () => controller.abort();
   }, [selectedCompany, selectedRole]);
 
   // Filtered companies
@@ -319,8 +330,8 @@ export default function CompaniesPage() {
                   ...m,
                   name: editName,
                   email: editEmail,
-                  password: editPassword || m.password,
-                  pin: editPin || m.pin,
+                  password: '••••••••',
+                  pin: '••••',
                 }
               : m
           )

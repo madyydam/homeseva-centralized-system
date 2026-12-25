@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
 import { hashCredential, verifyCredential } from '@/lib/crypto';
+import {
+  asString,
+  computeLockoutUpdate,
+  getClientIp,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,25 +32,25 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword.trim() : '';
-    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword.trim() : '';
-    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword.trim() : '';
+    const currentPassword = asString(body?.currentPassword);
+    const newPassword = asString(body?.newPassword);
+    const confirmPassword = asString(body?.confirmPassword);
 
-    if (!currentPassword || !newPassword) {
+    if (!currentPassword || !newPassword.trim() || !confirmPassword) {
       return NextResponse.json(
-        { success: false, error: 'Current (old) password and new password are required.' },
+        { success: false, error: 'Current password, new password, and confirm password are required.' },
         { status: 400 }
       );
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < 8) {
       return NextResponse.json(
-        { success: false, error: 'New password must be at least 6 characters long.' },
+        { success: false, error: 'New password must be at least 8 characters long.' },
         { status: 400 }
       );
     }
 
-    if (confirmPassword && newPassword !== confirmPassword) {
+    if (newPassword !== confirmPassword) {
       return NextResponse.json(
         { success: false, error: 'New password and confirm password do not match.' },
         { status: 400 }
@@ -70,32 +76,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check account lockout
-    if (member.lockedUntil) {
-      const lockExpiry = new Date(member.lockedUntil).getTime();
-      const now = Date.now();
-      if (lockExpiry > now) {
-        const remainingSeconds = Math.max(1, Math.ceil((lockExpiry - now) / 1000));
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Too many wrong password attempts. Please retry in ${remainingSeconds} second(s).`,
-          },
-          { status: 403 }
-        );
-      }
+    if (member.lockedUntil && new Date(member.lockedUntil).getTime() > Date.now()) {
+      const remainingSeconds = Math.max(1, Math.ceil((new Date(member.lockedUntil).getTime() - Date.now()) / 1000));
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Too many wrong password attempts. Please retry in ${remainingSeconds} second(s).`,
+        },
+        { status: 403 }
+      );
     }
 
     const verify = await verifyCredential(currentPassword, member.password);
     if (!verify.isValid) {
-      const newAttempts = (member.failedAttempts || 0) + 1;
-      const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-      if (newAttempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 60 * 1000);
-      }
-      await prisma.roleMember.update({
-        where: { id: member.id },
-        data: updatePayload,
+      await prisma.$transaction(async (tx) => {
+        const fresh = await tx.roleMember.findUnique({
+          where: { id: member.id },
+          select: { failedAttempts: true, lockedUntil: true },
+        });
+        const lockState = computeLockoutUpdate(fresh?.failedAttempts, fresh?.lockedUntil);
+        if (lockState.expiredPriorLock) {
+          await tx.roleMember.update({
+            where: { id: member.id },
+            data: { failedAttempts: 1, lockedUntil: null },
+          });
+        } else {
+          const inc = await tx.roleMember.update({
+            where: { id: member.id },
+            data: { failedAttempts: { increment: 1 } },
+            select: { failedAttempts: true },
+          });
+          if (inc.failedAttempts >= 5) {
+            await tx.roleMember.update({
+              where: { id: member.id },
+              data: { lockedUntil: new Date(Date.now() + 60 * 1000) },
+            });
+          }
+        }
       });
 
       return NextResponse.json(
@@ -105,16 +122,17 @@ export async function POST(req: NextRequest) {
     }
 
     const newHash = await hashCredential(newPassword);
+    // Increment tokenVersion to invalidate existing sessions after password change (B24)
     await prisma.roleMember.update({
       where: { id: member.id },
       data: {
         password: newHash,
         failedAttempts: 0,
         lockedUntil: null,
+        tokenVersion: { increment: 1 },
       },
     });
 
-    // Audit log (best effort)
     try {
       await prisma.auditLog.create({
         data: {
@@ -124,7 +142,7 @@ export async function POST(req: NextRequest) {
           action: 'member.password_reset',
           entityType: 'role_member',
           entityId: member.id,
-          ipAddress: req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || '127.0.0.1',
+          ipAddress: getClientIp(req),
           userAgent: req.headers.get('user-agent') || 'Browser',
         },
       });
@@ -132,13 +150,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: 'Password changed successfully. Use your new password on next sign-in.',
+      message: 'Password changed successfully. Existing sessions have been revoked; please sign in with your new password.',
     });
-  } catch (err: any) {
-    console.error('Role member reset-password error:', err);
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Failed to update password.' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'role/reset-password', 'Failed to update password.');
   }
 }

@@ -1,4 +1,4 @@
-import { prisma } from '@homeseva/db';
+import { prisma, resolveBusinessId } from '@homeseva/db';
 import { getIstNowParts } from '@/businesses/adjs/attendanceUtils';
 
 export type CrmBusinessSlug = 'adjs' | 'gentle-hair-wigs';
@@ -145,55 +145,31 @@ export async function recordCrmLeadActivity(params: {
   const dateYmd = params.activityDateYmd || getIstNowParts().dateYmd;
   const activityDate = parseUtcMidnight(dateYmd);
 
-  const existing = await prisma.crmLeadDailyActivity.findUnique({
-    where: {
-      businessSlug_memberId_leadId_activityDate: {
-        businessSlug: params.businessSlug,
-        memberId: cleanMemberId,
-        leadId: cleanLeadId,
-        activityDate,
-      },
-    },
-  });
+  // Atomic SQL upsert merging actions without read-modify-write lost updates (B69)
+  const actionsJson = JSON.stringify(Array.from(new Set(params.actions)));
+  const isNewLead = Boolean(params.isNewLead);
+  const hasCallTouch = Boolean(params.hasCallTouch);
+  const nextStatus = params.statusAtTime !== undefined && params.statusAtTime !== null ? String(params.statusAtTime) : null;
 
-  const existingActions = Array.isArray(existing?.actions)
-    ? (existing.actions as CrmActivityAction[])
-    : [];
-  const mergedActions = Array.from(new Set([...existingActions, ...params.actions]));
-  const nextIsNew = Boolean(existing?.isNewLead || params.isNewLead);
-  const nextHasCallTouch = Boolean(existing?.hasCallTouch || params.hasCallTouch);
-  const nextStatus =
-    params.statusAtTime !== undefined && params.statusAtTime !== null
-      ? String(params.statusAtTime)
-      : existing?.statusAtTime || null;
-
-  await prisma.crmLeadDailyActivity.upsert({
-    where: {
-      businessSlug_memberId_leadId_activityDate: {
-        businessSlug: params.businessSlug,
-        memberId: cleanMemberId,
-        leadId: cleanLeadId,
-        activityDate,
-      },
-    },
-    create: {
-      businessSlug: params.businessSlug,
-      memberId: cleanMemberId,
-      leadId: cleanLeadId,
-      activityDate,
-      isNewLead: nextIsNew,
-      hasCallTouch: nextHasCallTouch,
-      actions: mergedActions,
-      statusAtTime: nextStatus,
-    },
-    update: {
-      isNewLead: nextIsNew,
-      hasCallTouch: nextHasCallTouch,
-      actions: mergedActions,
-      statusAtTime: nextStatus,
-      updatedAt: new Date(),
-    },
-  });
+  await prisma.$executeRaw`
+    INSERT INTO public.crm_lead_daily_activities
+      (id, business_slug, member_id, lead_id, activity_date, is_new_lead, has_call_touch, actions, status_at_time, created_at, updated_at)
+    VALUES
+      (gen_random_uuid(), ${params.businessSlug}, ${cleanMemberId}, ${cleanLeadId}, ${activityDate}::date, ${isNewLead}, ${hasCallTouch}, ${actionsJson}::jsonb, ${nextStatus}, NOW(), NOW())
+    ON CONFLICT (business_slug, member_id, lead_id, activity_date) DO UPDATE SET
+      is_new_lead = public.crm_lead_daily_activities.is_new_lead OR EXCLUDED.is_new_lead,
+      has_call_touch = public.crm_lead_daily_activities.has_call_touch OR EXCLUDED.has_call_touch,
+      actions = (
+        SELECT COALESCE(jsonb_agg(DISTINCT val), '[]'::jsonb)
+        FROM (
+          SELECT jsonb_array_elements_text(COALESCE(public.crm_lead_daily_activities.actions, '[]'::jsonb)) AS val
+          UNION
+          SELECT jsonb_array_elements_text(COALESCE(EXCLUDED.actions, '[]'::jsonb)) AS val
+        ) merged
+      ),
+      status_at_time = COALESCE(EXCLUDED.status_at_time, public.crm_lead_daily_activities.status_at_time),
+      updated_at = NOW();
+  `;
 }
 
 export async function recordBatchCreatedLeadActivities(params: {
@@ -379,17 +355,25 @@ export async function buildDailyWorkReport(params: {
     orderBy: { updatedAt: 'desc' },
   });
 
+  // Tenant-scoped lead lookup (B42)
+  const canonicalBizId = await resolveBusinessId(params.businessSlug);
+  const bizAliases = params.businessSlug === 'adjs'
+    ? [canonicalBizId, 'adjs', 'printbooth', '7']
+    : [canonicalBizId, 'gentle-hair-wigs', '3'];
+
   // Back-check leads created in IST on cleanDate by this caller (e.g., created prior to rollout today)
   const fallbackCreatedRows =
     params.businessSlug === 'adjs'
       ? await prisma.printboothLead.findMany({
           where: {
+            businessId: { in: bizAliases },
             telecallerId: cleanMemberId,
             createdAt: { gte: start, lt: end },
           },
         })
       : await prisma.gentleHairWigsLead.findMany({
           where: {
+            businessId: { in: bizAliases },
             telecallerId: cleanMemberId,
             createdAt: { gte: start, lt: end },
           },
@@ -434,10 +418,10 @@ export async function buildDailyWorkReport(params: {
       ? []
       : params.businessSlug === 'adjs'
       ? await prisma.printboothLead.findMany({
-          where: { id: { in: allLeadIds } },
+          where: { businessId: { in: bizAliases }, id: { in: allLeadIds } },
         })
       : await prisma.gentleHairWigsLead.findMany({
-          where: { id: { in: allLeadIds } },
+          where: { businessId: { in: bizAliases }, id: { in: allLeadIds } },
         });
 
   const liveLeadsById = new Map<string, any>();

@@ -22,8 +22,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -58,6 +56,7 @@ CREATE TABLE IF NOT EXISTS public.prefab_projects (
 
 CREATE TABLE IF NOT EXISTS public.prefab_site_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000001' REFERENCES public.businesses(id) ON DELETE CASCADE,
   project_id UUID NOT NULL REFERENCES public.prefab_projects(id) ON DELETE CASCADE,
   log_date DATE NOT NULL DEFAULT CURRENT_DATE,
   work_summary TEXT NOT NULL,

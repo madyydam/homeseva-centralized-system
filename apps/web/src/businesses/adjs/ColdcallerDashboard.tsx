@@ -65,7 +65,8 @@ export function ColdcallerDashboard({
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isSidebarCollapsed, toggleSidebar } = useSidebarCollapse();
 
-  // Dynamic Session Identity with Client & Cookie Hydration
+  // Dynamic Session Identity with authoritative server cookie hydration (B65)
+  const [sessionResolved, setSessionResolved] = useState(Boolean(memberId));
   const [profile, setProfile] = useState({
     id: memberId || '',
     name: memberName || '',
@@ -74,32 +75,32 @@ export function ColdcallerDashboard({
   });
 
   useEffect(() => {
-    // 1. Sync from props
-    if (memberName || memberEmail) {
+    if (memberName || memberEmail || memberId) {
       setProfile((prev) => ({
         id: memberId || prev.id,
         name: memberName || prev.name,
         email: memberEmail || prev.email,
         role: role || prev.role,
       }));
+      if (memberId) setSessionResolved(true);
     }
 
-    // 2. Hydrate from localStorage
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem('homeseva_session_adjs') || localStorage.getItem('homeseva_session_printbooth') || localStorage.getItem('homeseva_current_user');
         if (stored) {
           const p = JSON.parse(stored);
-          setProfile((prev) => ({
-            id: prev.id || p.memberId || '',
-            name: prev.name || p.memberName || p.name || '',
-            email: prev.email || p.email || '',
-            role: prev.role || p.role || 'Coldcaller',
-          }));
+          if (!p?.businessSlug || p.businessSlug === 'adjs' || p.businessSlug === 'printbooth' || p.businessSlug === '7') {
+            setProfile((prev) => ({
+              id: prev.id || p.memberId || '',
+              name: prev.name || p.memberName || p.name || '',
+              email: prev.email || p.email || '',
+              role: prev.role || p.role || 'Coldcaller',
+            }));
+          }
         }
       } catch { }
 
-      // 3. Fetch authoritative session from /api/auth/me (reads secure httpOnly cookie)
       fetch('/api/auth/me')
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -112,7 +113,8 @@ export function ColdcallerDashboard({
             });
           }
         })
-        .catch(() => { });
+        .catch(() => { })
+        .finally(() => setSessionResolved(true));
     }
   }, [memberId, memberName, memberEmail, role]);
 
@@ -310,6 +312,12 @@ export function ColdcallerDashboard({
       <main className="flex-1 flex flex-col min-w-0 bg-slate-50">
         {/* Body Canvas */}
         <div className="p-4 sm:p-6 w-full max-w-[1600px]">
+      {!sessionResolved || !(profile.id || memberId) ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs font-semibold text-slate-500">
+          Verifying caller session...
+        </div>
+      ) : (
+      <>
       {activeTab === 'sheet' && (
         <CrmView
           telecallerId={profile.id || memberId}
@@ -356,6 +364,8 @@ export function ColdcallerDashboard({
           memberName={profile.name || memberName || 'Staff Member'}
           memberRole={profile.role}
         />
+      )}
+      </>
       )}
     </div>
   </main>

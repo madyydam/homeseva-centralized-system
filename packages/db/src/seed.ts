@@ -1,11 +1,20 @@
 import { PrismaClient } from '../generated/client';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { CANONICAL_BUSINESSES } from './businessResolver';
 
 const prisma = new PrismaClient();
 
 async function hashBcrypt(value: string): Promise<string> {
   return bcrypt.hash(value, 10);
+}
+
+function randomDigits(length: number): string {
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += crypto.randomInt(0, 10).toString();
+  }
+  return out;
 }
 
 async function main() {
@@ -19,10 +28,20 @@ async function main() {
   if (existingSuperAdmin) {
     console.log(`🔒 Super Admin record already exists for "${existingSuperAdmin.username}". Preserving live credentials untouched.`);
   } else {
-    const superUsername = process.env['SUPER_ADMIN_USERNAME'] || 'superadmin';
-    const superPassword = process.env['SUPER_ADMIN_PASSWORD'] || 'ChangeMeSuperAdmin@2026';
-    const superPin4 = process.env['SUPER_ADMIN_PIN4'] || '1234';
-    const superPin8 = process.env['SUPER_ADMIN_PIN8'] || '12345678';
+    const isProd = process.env['NODE_ENV'] === 'production';
+    const superUsername = process.env['SUPER_ADMIN_USERNAME'] || (isProd ? '' : 'superadmin');
+    const superPassword =
+      process.env['SUPER_ADMIN_PASSWORD'] ||
+      process.env['SUPER_ADMIN_TEMP_PASSWORD'] ||
+      (isProd ? '' : crypto.randomBytes(18).toString('base64url'));
+    const superPin4 = process.env['SUPER_ADMIN_PIN4'] || (isProd ? '' : randomDigits(4));
+    const superPin8 = process.env['SUPER_ADMIN_PIN8'] || (isProd ? '' : randomDigits(8));
+
+    if (!superUsername || !superPassword || !/^\d{4}$/.test(superPin4) || !/^\d{8}$/.test(superPin8)) {
+      throw new Error(
+        'Missing or invalid Super Admin bootstrap env vars (SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_PIN4, SUPER_ADMIN_PIN8).',
+      );
+    }
 
     const [passwordHash, pin4Hash, pin8Hash] = await Promise.all([
       hashBcrypt(superPassword),
@@ -41,19 +60,32 @@ async function main() {
         lockedUntil: null,
       },
     });
-    console.log(`✅ Initial Super Admin bootstrap credentials seeded for "${superUsername}"`);
+    if (!process.env['SUPER_ADMIN_PASSWORD'] && !process.env['SUPER_ADMIN_TEMP_PASSWORD']) {
+      console.log(`⚠️ Generated ephemeral non-production Super Admin bootstrap password for "${superUsername}". Set SUPER_ADMIN_* env vars to customize.`);
+    } else {
+      console.log(`✅ Initial Super Admin bootstrap credentials seeded for "${superUsername}"`);
+    }
     // Also maintain the legacy User entry for backward compatibility if table exists
     try {
-      await (prisma as any).user?.upsert({
-        where: { roleId_businessId: { roleId: 'SUPER_ADMIN', businessId: '' } },
-        update: { passwordHash },
-        create: {
-          roleId: 'SUPER_ADMIN',
-          passwordHash,
-          isSuperAdmin: true,
-          mustChangePass: false,
-        },
+      const existingLegacy = await (prisma as any).user?.findFirst({
+        where: { roleId: 'SUPER_ADMIN', businessId: null },
       });
+      if (existingLegacy) {
+        await (prisma as any).user.update({
+          where: { id: existingLegacy.id },
+          data: { passwordHash },
+        });
+      } else {
+        await (prisma as any).user?.create({
+          data: {
+            roleId: 'SUPER_ADMIN',
+            businessId: null,
+            passwordHash,
+            isSuperAdmin: true,
+            mustChangePass: false,
+          },
+        });
+      }
     } catch (_err) {
       // Ignore if legacy users table is not present
     }
@@ -152,35 +184,47 @@ async function main() {
     },
   ];
 
-  const defaultRolePassHash = await hashBcrypt('StaffPassword@2026');
-  const defaultRolePinHash = await hashBcrypt('1234');
+  const defaultRolePassPlain = process.env['DEFAULT_ROLE_BOOTSTRAP_PASSWORD'];
+  const defaultRolePinPlain = process.env['DEFAULT_ROLE_BOOTSTRAP_PIN'];
 
   for (const biz of CANONICAL_BUSINESSES) {
     for (const roleConf of defaultRolesConfig) {
-      await prisma.businessRole.upsert({
+      const existingRole = await prisma.businessRole.findUnique({
         where: {
           businessId_roleId: {
             businessId: biz.id,
             roleId: roleConf.roleId,
           },
         },
-        update: {
-          label: roleConf.label,
-          description: roleConf.description,
-          department: roleConf.department,
-        },
-        create: {
-          businessId: biz.id,
-          roleId: roleConf.roleId,
-          label: roleConf.label,
-          description: roleConf.description,
-          department: roleConf.department,
-          password: defaultRolePassHash,
-          pin: defaultRolePinHash,
-          failedAttempts: 0,
-          isActive: true,
-        },
       });
+      if (existingRole) {
+        await prisma.businessRole.update({
+          where: { id: existingRole.id },
+          data: {
+            label: roleConf.label,
+            description: roleConf.description,
+            department: roleConf.department,
+          },
+        });
+      } else {
+        const [passwordHash, pinHash] = await Promise.all([
+          hashBcrypt(defaultRolePassPlain || crypto.randomBytes(18).toString('base64url')),
+          hashBcrypt(defaultRolePinPlain && /^\d{4,6}$/.test(defaultRolePinPlain) ? defaultRolePinPlain : randomDigits(4)),
+        ]);
+        await prisma.businessRole.create({
+          data: {
+            businessId: biz.id,
+            roleId: roleConf.roleId,
+            label: roleConf.label,
+            description: roleConf.description,
+            department: roleConf.department,
+            password: passwordHash,
+            pin: pinHash,
+            failedAttempts: 0,
+            isActive: true,
+          },
+        });
+      }
     }
   }
   console.log('✅ Standard business roles seeded with Bcrypt hashes.');

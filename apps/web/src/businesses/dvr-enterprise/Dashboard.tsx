@@ -65,13 +65,14 @@ export default function DvrEnterpriseDashboard({
   const handleCreateSale = (e: React.FormEvent) => {
     e.preventDefault();
     if (!saleClient.trim()) return;
-    const sub = Number(saleAmount) || 0;
+    const sub = Math.max(0, Number(saleAmount) || 0);
     const gst = Math.round(sub * 0.18);
+    const uid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 8).toUpperCase() : String(Date.now()).slice(-6);
     const newSale: TradingSalesOrderItem = {
-      id: `SO-${String(data.salesOrders.length + 1).padStart(3, '0')}`,
-      orderNumber: `DVR/SO/2026/${String(data.salesOrders.length + 101)}`,
+      id: `SO-${uid}`,
+      orderNumber: `DVR/SO/${new Date().getFullYear()}/${uid}`,
       clientName: saleClient.trim(),
-      phone: salePhone.trim() || '+91 98220 99887',
+      phone: salePhone.trim(),
       itemsDescription: saleDesc.trim(),
       subtotal: sub,
       gstAmount: gst,

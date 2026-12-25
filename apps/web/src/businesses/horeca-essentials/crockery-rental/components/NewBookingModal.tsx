@@ -181,7 +181,10 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({ onClose, onSuc
   // Calculate rental days
   const delTime = new Date(deliveryDate || '').getTime();
   const retTime = new Date(expectedReturnDate || '').getTime();
-  const rentDays = Math.max(1, Math.round((retTime - delTime) / 86400000) + 1);
+  const rentDays =
+    Number.isFinite(delTime) && Number.isFinite(retTime)
+      ? Math.max(1, Math.round((retTime - delTime) / 86400000) + 1)
+      : 1;
 
   const lastAutoVenueAddressRef = useRef('');
 

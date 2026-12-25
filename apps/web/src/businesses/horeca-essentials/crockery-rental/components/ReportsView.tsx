@@ -23,13 +23,20 @@ export const ReportsView: React.FC = () => {
 
     for (let bIdx = 0; bIdx < bookings.length; bIdx++) {
       const b = bookings[bIdx];
-      if (!b) continue;
+      if (!b || b.status === 'Cancelled' || b.status === 'Quotation') continue;
+      const startMs = new Date(b.delivery_date || '').getTime();
+      const endMs = new Date(b.actual_return_date || b.expected_return_date || '').getTime();
+      const bookingDays =
+        Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(1, Math.round((endMs - startMs) / 86400000) + 1)
+          : 1;
       for (let iIdx = 0; iIdx < b.items.length; iIdx++) {
         const bi = b.items[iIdx];
         if (!bi) continue;
         const cat = bi.category || 'plates';
-        const days = bi.rent_basis === 'per_day' ? 2 : 1;
-        const amt = (bi.quantity || 0) * bi.rate_snapshot * days;
+        const days = bi.rent_basis === 'per_day' ? bookingDays : 1;
+        const qty = bi.dispatched_quantity ?? bi.quantity ?? 0;
+        const amt = qty * (Number(bi.rate_snapshot) || 0) * days;
         categoryRevenue[cat] = (categoryRevenue[cat] || 0) + amt;
       }
     }
@@ -66,7 +73,9 @@ export const ReportsView: React.FC = () => {
     let collected = 0;
     for (let i = 0; i < payments.length; i++) {
       const p = payments[i];
-      if (p) collected += p.amount;
+      if (!p) continue;
+      const amt = Number(p.amount) || 0;
+      collected += p.direction === 'refund' ? -amt : amt;
     }
     return {
       totalFleetPieces: fleet,
@@ -115,18 +124,29 @@ export const ReportsView: React.FC = () => {
   }, [items]);
 
   const handleExportCSV = () => {
-    const headers = 'Item,Category,Total Owned,In Godown,Out on Rent,Cleaning,Written Off\n';
+    const csvCell = (val: unknown): string => {
+      let str = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = ['Item', 'Category', 'Total Owned', 'In Godown', 'Out on Rent', 'Cleaning', 'Written Off']
+      .map(csvCell)
+      .join(',');
     const rows = items
-      .map(
-        (i) =>
-          `"${i.name}","${i.category}",${i.total_quantity},${i.in_godown},${i.out_on_rent},${i.in_cleaning},${i.written_off}`
+      .map((i) =>
+        [i.name, i.category, i.total_quantity, i.in_godown, i.out_on_rent, i.in_cleaning, i.written_off]
+          .map(csvCell)
+          .join(',')
       )
-      .join('\n');
-    const blob = new Blob([headers + rows], { type: 'text/csv' });
+      .join('\r\n');
+    const blob = new Blob([`\uFEFF${headers}\r\n${rows}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Crockery_Stock_Report_${new Date().toISOString().split('T')[0] ?? ''}.csv`;
+    const istDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    a.download = `Crockery_Stock_Report_${istDate}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

@@ -73,11 +73,15 @@ export default function HorecaEssentialsDashboard({
   const handleCreateSale = (e: React.FormEvent) => {
     e.preventDefault();
     if (!saleClient.trim()) return;
-    const sub = Number(saleSubtotal) || 0;
+    const sub = Math.max(0, Number(saleSubtotal) || 0);
     const gst = Math.round(sub * 0.18);
+    const uid =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : String(Date.now()).slice(-6);
     const newSale: EssentialsSaleItem = {
-      id: `HRC-SAL-${String(data.salesOrders.length + 1).padStart(3, '0')}`,
-      orderNumber: `HRC/SAL/2026/${String(data.salesOrders.length + 101)}`,
+      id: `HRC-SAL-${uid}`,
+      orderNumber: `HRC/SAL/${new Date().getFullYear()}/${uid}`,
       clientName: saleClient.trim(),
       phone: salePhone.trim(),
       itemsSummary: saleItems.trim(),
@@ -97,14 +101,18 @@ export default function HorecaEssentialsDashboard({
   const handleCreateStock = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stockName.trim()) return;
+    const uid =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : String(Date.now()).slice(-6);
     const newStock: HorecaStockItem = {
-      id: `STK-${String(data.stockItems.length + 1).padStart(3, '0')}`,
-      sku: stockSku || `SKU-${Date.now().toString().slice(-4)}`,
+      id: `STK-${uid}`,
+      sku: stockSku || `SKU-${uid}`,
       name: stockName.trim(),
-      division: 'essentials-sales',
-      totalUnits: Number(stockQty) || 0,
-      availableUnits: Number(stockQty) || 0,
-      ratePerUnit: Number(stockRate) || 0,
+      division: division === 'crockery-rental' ? 'crockery-rental' : 'essentials-sales',
+      totalUnits: Math.max(0, Number(stockQty) || 0),
+      availableUnits: Math.max(0, Number(stockQty) || 0),
+      ratePerUnit: Math.max(0, Number(stockRate) || 0),
       unit: 'Units',
     };
     horecaEssentialsDb.addStockItem(newStock);

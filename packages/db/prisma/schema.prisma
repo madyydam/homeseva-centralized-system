@@ -71,6 +71,7 @@ model SuperAdminCredentials {
   pin8Hash       String    @map("pin8_hash")
   failedAttempts Int       @default(0) @map("failed_attempts")
   lockedUntil    DateTime? @map("locked_until")
+  tokenVersion   Int       @default(0) @map("token_version")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
   @@map("super_admin_credentials")
@@ -111,8 +112,9 @@ model RoleMember {
   pin        String
   failedAttempts Int       @default(0) @map("failed_attempts")
   lockedUntil    DateTime? @map("locked_until")
-  isActive   Boolean  @default(true) @map("is_active")
-  subcompanySlug String? @default("SHARED") @map("subcompany_slug")
+  tokenVersion   Int       @default(0) @map("token_version")
+  isActive       Boolean   @default(true) @map("is_active")
+  subcompanySlug String?   @default("SHARED") @map("subcompany_slug")
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
 
@@ -140,7 +142,7 @@ model RoleTabAccess {
 
 model TelecallerDailyReport {
   id                 String   @id @default(uuid())
-  businessId         String   @default("gentle-hair-wigs") @map("business_id")
+  businessId         String   @default("b1000000-0000-0000-0000-000000000003") @map("business_id")
   telecallerId       String   @map("telecaller_id")
   telecallerName     String   @map("telecaller_name")
   branch             String?  @default("viman-nagar")
@@ -162,6 +164,7 @@ model TelecallerDailyReport {
 
 model PrintboothDailyReport {
   id           String   @id @default(uuid())
+  businessId   String   @default("b1000000-0000-0000-0000-000000000007") @map("business_id")
   memberId     String   @map("member_id")
   memberName   String   @map("member_name")
   reportDate   DateTime @db.Date @map("report_date")
@@ -174,13 +177,14 @@ model PrintboothDailyReport {
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@unique([memberId, reportDate])
+  @@index([businessId, reportDate])
   @@index([memberId])
   @@map("printbooth_daily_reports")
 }
 
 model PrintboothLeaveApplication {
   id         String   @id @default(uuid())
-  businessId String   @default("adjs") @map("business_id")
+  businessId String   @default("b1000000-0000-0000-0000-000000000007") @map("business_id")
   memberId   String   @map("member_id")
   memberName String   @map("member_name")
   memberRole String   @default("Coldcaller") @map("member_role")
@@ -199,6 +203,7 @@ model PrintboothLeaveApplication {
 
 model GentleDailyReport {
   id           String   @id @default(uuid())
+  businessId   String   @default("b1000000-0000-0000-0000-000000000003") @map("business_id")
   memberId     String   @map("member_id")
   memberName   String   @map("member_name")
   reportDate   DateTime @db.Date @map("report_date")
@@ -211,13 +216,14 @@ model GentleDailyReport {
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@unique([memberId, reportDate])
+  @@index([businessId, reportDate])
   @@index([memberId, reportDate])
   @@map("gentle_daily_reports")
 }
 
 model GentleLeaveApplication {
   id         String   @id @default(uuid())
-  businessId String   @default("gentle-hair-wigs") @map("business_id")
+  businessId String   @default("b1000000-0000-0000-0000-000000000003") @map("business_id")
   memberId   String   @map("member_id")
   memberName String   @map("member_name")
   memberRole String   @default("Cold Caller") @map("member_role")
@@ -398,14 +404,14 @@ model UserTabAccess {
 
 model SheetLink {
   id             String   @id @default(cuid())
-  googleSheetUrl String
-  tabId          String   @unique
+  googleSheetUrl String   @map("google_sheet_url")
+  tabId          String   @unique @map("tab_id")
   tab            Tab      @relation(fields: [tabId], references: [id])
-  businessId     String
+  businessId     String   @map("business_id")
   business       Business @relation(fields: [businessId], references: [id])
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("sheet_links")
 }
@@ -414,27 +420,27 @@ model SheetLink {
 
 model Employee {
   id               String         @id @default(cuid())
-  employeeCode     String         @unique
-  firstName        String
-  lastName         String
+  employeeCode     String         @unique @map("employee_code")
+  firstName        String         @map("first_name")
+  lastName         String         @map("last_name")
   email            String?
   phone            String?
   department       String?
   designation      String?
   status           EmployeeStatus @default(ACTIVE)
-  joiningDate      DateTime?      @db.Date
-  leavingDate      DateTime?      @db.Date
+  joiningDate      DateTime?      @db.Date @map("joining_date")
+  leavingDate      DateTime?      @db.Date @map("leaving_date")
   /// Employee id of the reporting manager
-  reportingManager String?
+  reportingManager String?        @map("reporting_manager")
 
-  businessId String
+  businessId String   @map("business_id")
   business   Business @relation(fields: [businessId], references: [id])
 
-  userId String? @unique
+  userId String? @unique @map("user_id")
   user   User?   @relation(fields: [userId], references: [id])
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([businessId])
   @@map("employees")
@@ -457,18 +463,18 @@ model FinanceEntry {
   currency      String           @default("INR")
   category      String
   description   String?
-  entryDate     DateTime         @db.Date
+  entryDate     DateTime         @db.Date @map("entry_date")
   reference     String?
-  attachmentUrl String?
+  attachmentUrl String?          @map("attachment_url")
   /// True after month-end close — no edits allowed
-  isLocked      Boolean          @default(false)
+  isLocked      Boolean          @default(false) @map("is_locked")
 
-  businessId  String
+  businessId  String   @map("business_id")
   business    Business @relation(fields: [businessId], references: [id])
-  createdById String
+  createdById String   @map("created_by_id")
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([businessId, entryDate])
   @@map("finance_entries")
@@ -480,19 +486,19 @@ enum FinanceEntryType {
 }
 
 model MonthlySummary {
-  id            String   @id @default(cuid())
-  businessId    String
-  business      Business @relation(fields: [businessId], references: [id])
+  id            String    @id @default(cuid())
+  businessId    String    @map("business_id")
+  business      Business  @relation(fields: [businessId], references: [id])
   year          Int
-  month         Int      // 1–12
-  totalSales    Decimal  @default(0) @db.Decimal(15, 2)
-  totalExpenses Decimal  @default(0) @db.Decimal(15, 2)
-  netProfit     Decimal  @default(0) @db.Decimal(15, 2)
-  salaryCost    Decimal  @default(0) @db.Decimal(15, 2)
-  isClosed      Boolean  @default(false)
-  closedAt      DateTime?
+  month         Int       // 1–12
+  totalSales    Decimal   @default(0) @db.Decimal(15, 2) @map("total_sales")
+  totalExpenses Decimal   @default(0) @db.Decimal(15, 2) @map("total_expenses")
+  netProfit     Decimal   @default(0) @db.Decimal(15, 2) @map("net_profit")
+  salaryCost    Decimal   @default(0) @db.Decimal(15, 2) @map("salary_cost")
+  isClosed      Boolean   @default(false) @map("is_closed")
+  closedAt      DateTime? @map("closed_at")
 
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@unique([businessId, year, month])
   @@index([businessId])
@@ -538,11 +544,11 @@ model BackupJob {
   id           String       @id @default(cuid())
   status       BackupStatus @default(PENDING)
   /// User id who triggered the backup
-  triggeredBy  String
-  startedAt    DateTime?
-  completedAt  DateTime?
-  errorMessage String?
-  createdAt    DateTime     @default(now())
+  triggeredBy  String       @map("triggered_by")
+  startedAt    DateTime?    @map("started_at")
+  completedAt  DateTime?    @map("completed_at")
+  errorMessage String?      @map("error_message")
+  createdAt    DateTime     @default(now()) @map("created_at")
 
   packages BackupPackage[]
 
@@ -550,30 +556,30 @@ model BackupJob {
 }
 
 model BackupPackage {
-  id           String       @id @default(cuid())
-  jobId        String
-  job          BackupJob    @relation(fields: [jobId], references: [id])
-  businessId   String
-  business     Business     @relation(fields: [businessId], references: [id])
+  id            String       @id @default(cuid())
+  jobId         String       @map("job_id")
+  job           BackupJob    @relation(fields: [jobId], references: [id])
+  businessId    String       @map("business_id")
+  business      Business     @relation(fields: [businessId], references: [id])
   /// Snapshot of business name at backup time
-  businessName String
-  status       BackupStatus @default(PENDING)
+  businessName  String       @map("business_name")
+  status        BackupStatus @default(PENDING)
   /// Path in S3-compatible storage, e.g. "backups/biz-1/2026-10-29_020000.enc"
-  filePath     String?
-  fileSizeBytes BigInt?
+  filePath      String?      @map("file_path")
+  fileSizeBytes BigInt?      @map("file_size_bytes")
   /// SHA-256 checksum for integrity verification (BK-6)
-  checksum     String?
-  encryptedAt  DateTime?
+  checksum      String?
+  encryptedAt   DateTime?    @map("encrypted_at")
   /// Schema version for forward-compatibility on restore (BF-5)
-  schemaVersion String      @default("1.0.0")
-  downloadedAt  DateTime?
-  restoredAt    DateTime?
+  schemaVersion String       @default("1.0.0") @map("schema_version")
+  downloadedAt  DateTime?    @map("downloaded_at")
+  restoredAt    DateTime?    @map("restored_at")
   /// "daily" | "weekly" | "monthly" — for retention cleanup (BK-10)
-  retentionRule String?
-  expiresAt     DateTime?
+  retentionRule String?      @map("retention_rule")
+  expiresAt     DateTime?    @map("expires_at")
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([businessId])
   @@index([jobId])
@@ -847,7 +853,7 @@ model GentleHairWigsCallLog {
 
 model PrintboothLead {
   id                 String    @id @default(uuid())
-  businessId         String    @default("adjs") @map("business_id")
+  businessId         String    @default("b1000000-0000-0000-0000-000000000007") @map("business_id")
   telecallerId       String?   @map("telecaller_id")
   telecallerName     String?   @map("telecaller_name")
   telecallerEmail    String?   @map("telecaller_email")
@@ -877,7 +883,7 @@ model PrintboothLead {
 
 model PrintboothMachineOrder {
   id             String   @id @default(uuid())
-  businessId     String   @default("adjs") @map("business_id")
+  businessId     String   @default("b1000000-0000-0000-0000-000000000007") @map("business_id")
   orderNumber    String   @map("order_number")
   merchantName   String   @map("merchant_name")
   phone          String
@@ -900,7 +906,7 @@ model PrintboothMachineOrder {
 
 model PrintboothSupportTicket {
   id              String   @id @default(uuid())
-  businessId      String   @default("adjs") @map("business_id")
+  businessId      String   @default("b1000000-0000-0000-0000-000000000007") @map("business_id")
   ticketNumber    String   @map("ticket_number")
   merchantName    String   @map("merchant_name")
   phone           String
@@ -1084,6 +1090,7 @@ model CrockeryInvoice {
   bookingId       String?  @map("booking_id")
   booking         CrockeryBooking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
   bookingNumber   String   @map("booking_number")
+  customerId      String?  @map("customer_id")
   customerName    String   @map("customer_name")
   customerPhone   String   @map("customer_phone")
   customerAddress String   @map("customer_address")
@@ -1114,9 +1121,11 @@ model CrockeryInvoice {
   remarks         String?
 
   lines           CrockeryInvoiceLine[]
+  payments        CrockeryPayment[]
 
   @@index([businessId])
   @@index([bookingId])
+  @@index([customerId])
   @@index([status])
   @@map("crockery_invoices")
 }
@@ -1129,10 +1138,10 @@ model CrockeryInvoiceLine {
   description String
   particulars String?
   hsnSac      String?  @default("997319") @map("hsn_sac")
-  quantity    Int      @default(1)
+  quantity    Decimal  @default(1) @db.Decimal(12, 2)
   rate        Decimal  @default(0) @db.Decimal(12, 2)
   per         String?  @default("Nos")
-  days        Int?     @default(1)
+  days        Decimal? @default(1) @db.Decimal(12, 2)
   amount      Decimal  @default(0) @db.Decimal(12, 2)
   type        String   @default("rent") // 'rent' | 'transport' | 'damage' | 'late_fee' | 'discount' | 'tax'
 
@@ -1145,6 +1154,8 @@ model CrockeryPayment {
   businessId    String   @default("horeca-essentials") @map("business_id")
   bookingId     String?  @map("booking_id")
   booking       CrockeryBooking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  invoiceId     String?  @map("invoice_id")
+  invoice       CrockeryInvoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
   bookingNumber String   @map("booking_number")
   customerId    String?  @map("customer_id")
   customerName  String   @map("customer_name")
@@ -1159,6 +1170,7 @@ model CrockeryPayment {
 
   @@index([businessId])
   @@index([bookingId])
+  @@index([invoiceId])
   @@map("crockery_payments")
 }
 

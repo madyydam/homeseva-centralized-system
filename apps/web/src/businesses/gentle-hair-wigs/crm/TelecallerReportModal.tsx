@@ -140,15 +140,29 @@ export function TelecallerReportModal({
         setErrorMsg(data.error || 'Failed to punch in');
       }
     } catch {
-      // Offline fallback
-      setReport(updated);
-      localStorage.setItem(`gentle_tc_report_${currentTelecallerId}_${today}`, JSON.stringify(updated));
-      setSuccessMsg(`Punched In locally at ${nowTime}`);
-      setTimeout(() => setSuccessMsg(''), 3000);
-      onReportUpdated?.();
+      setErrorMsg('Network error: Punch-in was NOT saved to the server. Please retry when online.');
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const computeShiftHours = (inStr?: string | null, outStr?: string | null): number => {
+    if (!inStr || !outStr) return 0;
+    const parseMin = (s: string): number | null => {
+      const m = /(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(s.trim());
+      if (!m) return null;
+      let h = Number(m[1]);
+      const min = Number(m[2]);
+      const ap = m[3]?.toUpperCase();
+      if (ap === 'PM' && h < 12) h += 12;
+      if (ap === 'AM' && h === 12) h = 0;
+      if (!Number.isFinite(h) || !Number.isFinite(min)) return null;
+      return h * 60 + min;
+    };
+    const start = parseMin(inStr);
+    const end = parseMin(outStr);
+    if (start === null || end === null || end <= start) return 0;
+    return Math.round(((end - start) / 60) * 100) / 100;
   };
 
   // Submit daily report & Punch Out
@@ -160,8 +174,13 @@ export function TelecallerReportModal({
     let hours = report.totalHours;
 
     if (markPunchOut) {
-      punchOut = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-      hours = 8.0; // Default full-day shift or duration
+      punchOut = new Date().toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+      hours = computeShiftHours(report.punchInTime, punchOut);
     }
 
     const updated: TelecallerDailyRecord = {
@@ -178,8 +197,8 @@ export function TelecallerReportModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setReport(updated);
         localStorage.setItem(`gentle_tc_report_${currentTelecallerId}_${today}`, JSON.stringify(updated));
         setSuccessMsg(markPunchOut ? 'Daily report submitted and Punched Out!' : 'Work report saved successfully!');
@@ -189,17 +208,10 @@ export function TelecallerReportModal({
         }, 1200);
         onReportUpdated?.();
       } else {
-        setErrorMsg(data.error || 'Failed to save report');
+        setErrorMsg(data?.error || 'Failed to save report to server.');
       }
     } catch {
-      setReport(updated);
-      localStorage.setItem(`gentle_tc_report_${currentTelecallerId}_${today}`, JSON.stringify(updated));
-      setSuccessMsg('Report saved locally');
-      setTimeout(() => {
-        setSuccessMsg('');
-        onClose();
-      }, 1000);
-      onReportUpdated?.();
+      setErrorMsg('Network error: Daily report was NOT saved to the server. Please retry.');
     } finally {
       setIsLoading(false);
     }
@@ -209,6 +221,7 @@ export function TelecallerReportModal({
   const handleMarkHoliday = async () => {
     if (!confirm('Are you sure you want to mark today as Leave / Off?')) return;
     setIsLoading(true);
+    setErrorMsg('');
 
     const updated: TelecallerDailyRecord = {
       ...report,
@@ -218,19 +231,22 @@ export function TelecallerReportModal({
     };
 
     try {
-      await fetch('/api/gentle-hair-wigs/daily-reports', {
+      const res = await fetch('/api/gentle-hair-wigs/daily-reports', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated),
       });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setErrorMsg(data?.error || 'Failed to mark Leave / Holiday on server.');
+        return;
+      }
       setReport(updated);
       localStorage.setItem(`gentle_tc_report_${currentTelecallerId}_${today}`, JSON.stringify(updated));
       onReportUpdated?.();
       onClose();
     } catch {
-      setReport(updated);
-      onReportUpdated?.();
-      onClose();
+      setErrorMsg('Network error: Could not save Leave / Holiday status to server.');
     } finally {
       setIsLoading(false);
     }

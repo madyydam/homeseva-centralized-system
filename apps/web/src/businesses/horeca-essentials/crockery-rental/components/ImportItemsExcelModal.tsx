@@ -163,7 +163,12 @@ export const ImportItemsExcelModal: React.FC<ImportItemsExcelModalProps> = ({
       const { rows, errors: validationIssues } = parseStockExcelRows(rawRows);
       setParsedRows(rows);
       if (validationIssues.length > 0) {
-        setErrors(validationIssues.slice(0, 8));
+        const overflow = validationIssues.length - 8;
+        setErrors(
+          overflow > 0
+            ? [...validationIssues.slice(0, 8), `...and ${overflow} more row issue(s).`]
+            : validationIssues
+        );
       }
     } catch (err: any) {
       console.error('Error parsing Excel file:', err);

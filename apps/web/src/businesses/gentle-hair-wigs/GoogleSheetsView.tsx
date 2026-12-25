@@ -63,28 +63,38 @@ export function GoogleSheetsView({ branch }: GoogleSheetsViewProps) {
     }
   }, [branch]);
 
-  // Transform normal Google Sheet URL to embed format if needed
-  const formatEmbedUrl = (rawUrl: string): string => {
+  // Transform & strictly allowlist https://docs.google.com/spreadsheets/ URLs (B45)
+  const formatEmbedUrl = (rawUrl: string): string | null => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return DEFAULT_PRESET_SHEETS[0]!.url;
 
-    // If user pasted iframe HTML tag: <iframe src="...">
-    const iframeSrcMatch = trimmed.match(/src=["'](.*?)["']/);
+    let candidate = trimmed;
+    const iframeSrcMatch = trimmed.match(/src=["']([^"']+)["']/i);
     if (iframeSrcMatch && iframeSrcMatch[1]) {
-      return iframeSrcMatch[1];
+      candidate = iframeSrcMatch[1].trim();
     }
 
-    // If user pasted normal edit link: https://docs.google.com/spreadsheets/d/SHEET_ID/edit#gid=0
-    if (trimmed.includes('docs.google.com/spreadsheets/d/') && trimmed.includes('/edit')) {
-      return trimmed.replace(/\/edit.*$/, '/pubhtml?widget=true&headers=false');
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'docs.google.com' || !parsed.pathname.startsWith('/spreadsheets/')) {
+        return null;
+      }
+      if (parsed.pathname.includes('/edit')) {
+        return `https://docs.google.com${parsed.pathname.replace(/\/edit.*$/, '/pubhtml')}?widget=true&headers=false`;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
     }
-
-    return trimmed;
   };
 
   const handleApplyUrl = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const formatted = formatEmbedUrl(inputUrl);
+    if (!formatted) {
+      alert('Only valid https://docs.google.com/spreadsheets/... URLs are allowed.');
+      return;
+    }
     setIsLoading(true);
     setSheetUrl(formatted);
     setIframeKey(Date.now());
@@ -291,13 +301,13 @@ export function GoogleSheetsView({ branch }: GoogleSheetsViewProps) {
         )}
         <iframe
           key={iframeKey}
-          src={sheetUrl}
+          src={formatEmbedUrl(sheetUrl) || DEFAULT_PRESET_SHEETS[0]!.url}
           title="Google Finance Spreadsheet"
           className="w-full h-full border-0"
           loading="lazy"
           onLoad={() => setIsLoading(false)}
-          allow="clipboard-write; fullscreen"
-          sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+          referrerPolicy="no-referrer"
+          sandbox="allow-scripts allow-same-origin allow-popups"
         />
       </div>
     </div>

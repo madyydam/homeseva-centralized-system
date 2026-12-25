@@ -23,7 +23,7 @@ interface ReturnModalProps {
 export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onViewInvoice }) => {
   const { returnBooking, role, profile } = useInventory();
 
-  // Return counts state per item: Good, Broken, Grade
+  // Return counts state keyed by booking line item.id (so duplicate catalog items never collide — B57)
   const [returnCounts, setReturnCounts] = useState<
     Record<
       string,
@@ -39,8 +39,8 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
       { good: number; broken: number; damageGrade: 'broken' | 'chipped' | 'none' }
     > = {};
     booking.items.forEach((item) => {
-      const dispatched = item.dispatched_quantity || item.quantity;
-      initial[item.item_id] = {
+      const dispatched = item.dispatched_quantity ?? item.quantity;
+      initial[item.id] = {
         good: dispatched,
         broken: 0,
         damageGrade: 'none',
@@ -50,8 +50,9 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
   });
 
   const [notes, setNotes] = useState('');
-  const [photosAttached, setPhotosAttached] = useState(false);
   const [generatedInvoice, setGeneratedInvoice] = useState<Invoice | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Digital Signature Canvas
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -72,18 +73,21 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
   }, []);
 
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    setIsDrawing(true);
-    setHasSignature(true);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     canvasRectRef.current = rect;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
     const clientX = 'touches' in e ? (e.touches[0] ? e.touches[0].clientX : 0) : e.clientX;
     const clientY = 'touches' in e ? (e.touches[0] ? e.touches[0].clientY : 0) : e.clientY;
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const x = (clientX - rect.left) * scaleX;
+    const y = (clientY - rect.top) * scaleY;
+    setIsDrawing(true);
+    setHasSignature(true);
     ctx.beginPath();
     ctx.moveTo(x, y);
   };
@@ -95,10 +99,13 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rect = canvasRectRef.current || canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
     const clientX = 'touches' in e ? (e.touches[0] ? e.touches[0].clientX : 0) : e.clientX;
     const clientY = 'touches' in e ? (e.touches[0] ? e.touches[0].clientY : 0) : e.clientY;
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const x = (clientX - rect.left) * scaleX;
+    const y = (clientY - rect.top) * scaleY;
     ctx.lineTo(x, y);
     ctx.stroke();
   };
@@ -125,8 +132,8 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
   let totalBrokenPieces = 0;
 
   booking.items.forEach((item) => {
-    const dispatched = item.dispatched_quantity || item.quantity;
-    const counts = returnCounts[item.item_id] || { good: dispatched, broken: 0, damageGrade: 'none' };
+    const dispatched = item.dispatched_quantity ?? item.quantity;
+    const counts = returnCounts[item.id] || { good: dispatched, broken: 0, damageGrade: 'none' };
     const missing = Math.max(0, dispatched - counts.good - counts.broken);
 
     totalMissingPieces += missing;
@@ -137,24 +144,36 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
     totalCalculatedDamage += counts.broken * brokenRate + missing * unitCost;
   });
 
-  // Check late return
+  // Check late return using IST calendar date (B71)
   const expectedReturnMs = new Date(booking.expected_return_date || '').getTime();
-  const todayStr = new Date().toISOString().split('T')[0] ?? '';
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   const todayMs = new Date(todayStr).getTime();
-  const isLate = todayMs > expectedReturnMs;
+  const isLate = Number.isFinite(expectedReturnMs) && Number.isFinite(todayMs) && todayMs > expectedReturnMs;
   const extraDays = isLate ? Math.ceil((todayMs - expectedReturnMs) / 86400000) : 0;
 
-  const handleConfirmReturn = () => {
-    const signatureData = canvasRef.current?.toDataURL() || 'Staff Verified';
+  const handleConfirmReturn = async () => {
+    if (submitting) return;
+    setSubmitError(null);
+    const signatureData = hasSignature ? (canvasRef.current?.toDataURL() || '') : 'Staff Verified';
     const returnData = booking.items.map((bi) => ({
+      bookingItemId: bi.id,
       itemId: bi.item_id,
-      returnedGood: returnCounts[bi.item_id]?.good ?? (bi.dispatched_quantity || bi.quantity),
-      returnedBroken: returnCounts[bi.item_id]?.broken ?? 0,
-      damageGrade: returnCounts[bi.item_id]?.damageGrade ?? 'none',
+      returnedGood: returnCounts[bi.id]?.good ?? (bi.dispatched_quantity ?? bi.quantity),
+      returnedBroken: returnCounts[bi.id]?.broken ?? 0,
+      damageGrade: returnCounts[bi.id]?.damageGrade ?? 'none',
     }));
 
-    const invoice = returnBooking(booking.id, returnData, signatureData, notes);
-    setGeneratedInvoice(invoice);
+    setSubmitting(true);
+    try {
+      const res = await returnBooking(booking.id, returnData, signatureData, notes);
+      if (!res.ok || !res.invoice) {
+        setSubmitError(res.error || 'Return recording failed.');
+        return;
+      }
+      setGeneratedInvoice(res.invoice);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -197,7 +216,8 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
               </p>
             </div>
 
-            {/* Generated Invoice Snapshot */}
+            {/* Generated Invoice Snapshot (hidden for godown — B46) */}
+            {role !== 'godown' && (
             <div className="rounded-xl border border-border bg-muted/20 p-5 text-left max-w-md mx-auto space-y-3 text-xs">
               <div className="flex justify-between border-b border-border pb-2 font-bold text-foreground text-sm">
                 <span>INVOICE #{generatedInvoice.invoice_number}</span>
@@ -231,7 +251,7 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>GST (18%):</span>
+                  <span>GST ({generatedInvoice.tax_rate}%):</span>
                   <span className="font-medium text-foreground">₹{generatedInvoice.tax_amount}</span>
                 </div>
                 <div className="border-t border-border/80 pt-2 flex justify-between font-bold text-sm text-foreground">
@@ -244,9 +264,10 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                 </div>
               </div>
             </div>
+            )}
 
             <div className="flex justify-center gap-3 pt-3">
-              {onViewInvoice && (
+              {role !== 'godown' && onViewInvoice && (
                 <button
                   onClick={() => onViewInvoice(generatedInvoice)}
                   className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-muted"
@@ -292,8 +313,8 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
 
               <div className="space-y-3">
                 {booking.items.map((item) => {
-                  const dispatched = item.dispatched_quantity || item.quantity;
-                  const current = returnCounts[item.item_id] || { good: dispatched, broken: 0, damageGrade: 'none' };
+                  const dispatched = item.dispatched_quantity ?? item.quantity;
+                  const current = returnCounts[item.id] || { good: dispatched, broken: 0, damageGrade: 'none' };
                   const missing = Math.max(0, dispatched - current.good - current.broken);
                   const isDamaged = current.broken > 0 || missing > 0;
 
@@ -359,7 +380,7 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                               const clampedBroken = Math.min(current.broken, dispatched - val);
                               setReturnCounts((prev) => ({
                                 ...prev,
-                                [item.item_id]: { ...current, good: val, broken: clampedBroken },
+                                [item.id]: { ...current, good: val, broken: clampedBroken },
                               }));
                             }}
                             className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-bold"
@@ -381,7 +402,7 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                               const val = Math.min(maxBroken, Math.max(0, parseInt(e.target.value) || 0));
                               setReturnCounts((prev) => ({
                                 ...prev,
-                                [item.item_id]: {
+                                [item.id]: {
                                   ...current,
                                   broken: val,
                                   damageGrade: val > 0 && current.damageGrade === 'none' ? 'broken' : val === 0 ? 'none' : current.damageGrade,
@@ -402,7 +423,7 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
                             onChange={(e) => {
                               setReturnCounts((prev) => ({
                                 ...prev,
-                                [item.item_id]: {
+                                [item.id]: {
                                   ...current,
                                   damageGrade: e.target.value as 'broken' | 'chipped' | 'none',
                                 },
@@ -448,30 +469,13 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
               </div>
             )}
 
-            {/* Photo & Inspection Notes */}
+            {/* Inspection Notes */}
             <div className="space-y-3">
-              <div className="rounded-xl border border-dashed border-border bg-muted/20 p-3.5 text-center">
-                {photosAttached ? (
-                  <div className="flex items-center justify-between text-xs text-emerald-600 bg-emerald-500/10 p-2 rounded-lg">
-                    <span className="font-semibold">✓ Broken Pieces & Load Photos Attached</span>
-                    <button
-                      onClick={() => setPhotosAttached(false)}
-                      className="text-xs text-muted-foreground hover:underline"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setPhotosAttached(true)}
-                    className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    <Camera className="h-4 w-4" />
-                    <span>Attach Photos of Broken Pieces (Inspection Evidence)</span>
-                  </button>
-                )}
-              </div>
+              {submitError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-semibold text-rose-700">
+                  {submitError}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">
@@ -533,11 +537,12 @@ export const ReturnModal: React.FC<ReturnModalProps> = ({ booking, onClose, onVi
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={handleConfirmReturn}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 active:scale-95"
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 active:scale-95"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                <span>Confirm Return & Prepare Invoice</span>
+                <span>{submitting ? 'Recording...' : 'Confirm Return & Prepare Invoice'}</span>
               </button>
             </div>
           </div>

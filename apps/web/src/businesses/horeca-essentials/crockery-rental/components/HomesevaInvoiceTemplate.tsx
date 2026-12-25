@@ -24,7 +24,10 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
         year: '2-digit',
       }).replace(/ /g, '-');
 
-  const todayShort = formatInvoiceShortDate(new Date().toISOString().slice(0, 10), '');
+  const todayShort = formatInvoiceShortDate(
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+    ''
+  );
   const deliveryDateFormatted = formatInvoiceShortDate(invoice.delivery_date, todayShort || invoiceDate);
   const eventDateFormatted = formatInvoiceShortDate(invoice.event_date, deliveryDateFormatted);
 
@@ -39,7 +42,8 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
     invoice.tax_amount !== undefined && invoice.tax_amount !== null && Number.isFinite(Number(invoice.tax_amount))
       ? Number(invoice.tax_amount)
       : Math.round(taxableValue * (taxRate / 100) * 100) / 100;
-  const halfTaxAmount = Math.round((totalTax / 2) * 100) / 100;
+  const cgstAmount = Math.round((totalTax / 2) * 100) / 100;
+  const sgstAmount = Math.round((totalTax - cgstAmount) * 100) / 100;
   const totalAmount =
     invoice.total_amount !== undefined && invoice.total_amount !== null && Number.isFinite(Number(invoice.total_amount))
       ? Number(invoice.total_amount)
@@ -51,25 +55,42 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
   const hsnSummaryCgstTotal =
     hsnSummaryRows.length > 1
       ? Math.round(hsnSummaryRows.reduce((acc, r) => acc + r.cgstAmount, 0) * 100) / 100
-      : halfTaxAmount;
+      : cgstAmount;
   const hsnSummarySgstTotal =
     hsnSummaryRows.length > 1
       ? Math.round(hsnSummaryRows.reduce((acc, r) => acc + r.sgstAmount, 0) * 100) / 100
-      : halfTaxAmount;
+      : sgstAmount;
   const hsnSummaryTaxTotal =
     hsnSummaryRows.length > 1
       ? Math.round(hsnSummaryRows.reduce((acc, r) => acc + r.totalTaxAmount, 0) * 100) / 100
       : totalTax;
 
+  const GST_STATE_CODES: Record<string, string> = {
+    '27': 'Maharashtra', '24': 'Gujarat', '29': 'Karnataka', '07': 'Delhi',
+    '33': 'Tamil Nadu', '36': 'Telangana', '08': 'Rajasthan', '23': 'Madhya Pradesh',
+    '09': 'Uttar Pradesh', '19': 'West Bengal', '30': 'Goa', '32': 'Kerala',
+  };
+  const deriveStateLabel = (gstin: string): string => {
+    const clean = gstin.trim();
+    if (clean.length >= 2 && /^\d{2}/.test(clean)) {
+      const code = clean.slice(0, 2);
+      const name = GST_STATE_CODES[code] || 'India';
+      return `State Name : ${name}, Code : ${code}`;
+    }
+    return `State Name : ${firm.stateName}, Code : ${firm.stateCode}`;
+  };
+
   const consigneeName = invoice.consignee_name || invoice.customer_name;
   const consigneeAddress = invoice.consignee_address || invoice.customer_address;
-  const consigneeGstin = invoice.consignee_gstin || invoice.customer_gstin || '27AAFFC0369P1Z2';
+  const consigneeGstinRaw = (invoice.consignee_gstin || invoice.customer_gstin || '').trim();
+  const consigneeGstin = consigneeGstinRaw || 'Unregistered / Consumer';
 
   const buyerName = invoice.customer_name;
   const buyerAddress = invoice.customer_address;
-  const buyerGstin = invoice.customer_gstin || '27AAFFC0369P1Z2';
+  const buyerGstinRaw = (invoice.customer_gstin || '').trim();
+  const buyerGstin = buyerGstinRaw || 'Unregistered / Consumer';
 
-  const dcNumber = invoice.dispatch_doc_no || 'DC NO-352';
+  const dcNumber = (invoice.dispatch_doc_no || '').trim() || '-';
   const rentDays = invoice.rent_days || 1;
 
   return (
@@ -190,7 +211,7 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
             <p className="font-bold text-slate-900 pt-1 print:pt-0.5">
               GSTIN/UIN : <span className="font-mono">{consigneeGstin}</span>
             </p>
-            <p className="text-slate-800">State Name : Maharashtra, Code : 27</p>
+            <p className="text-slate-800">{deriveStateLabel(consigneeGstinRaw)}</p>
           </div>
 
           {/* Buyer (Bill to) */}
@@ -201,7 +222,7 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
             <p className="font-bold text-slate-900 pt-1 print:pt-0.5">
               GSTIN/UIN : <span className="font-mono">{buyerGstin}</span>
             </p>
-            <p className="text-slate-800">State Name : Maharashtra, Code : 27</p>
+            <p className="text-slate-800">{deriveStateLabel(buyerGstinRaw)}</p>
           </div>
         </div>
 
@@ -248,7 +269,7 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
                 <td className="py-1 px-2"></td>
                 <td className="py-1 px-2"></td>
                 <td className="py-1 px-3 text-right font-bold text-slate-900 font-mono">
-                  {halfTaxAmount.toFixed(2)}
+                  {cgstAmount.toFixed(2)}
                 </td>
               </tr>
 
@@ -261,7 +282,7 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
                 <td className="py-1 px-2"></td>
                 <td className="py-1 px-2"></td>
                 <td className="py-1 px-3 text-right font-bold text-slate-900 font-mono">
-                  {halfTaxAmount.toFixed(2)}
+                  {sgstAmount.toFixed(2)}
                 </td>
               </tr>
             </tbody>
@@ -313,9 +334,9 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
                     <td className="py-1 px-2 font-semibold">{row.hsnSac}</td>
                     <td className="py-1 px-2 text-right">{row.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                     <td className="py-1 px-2">{row.halfTaxRate}%</td>
-                    <td className="py-1 px-2 text-right">{(hsnSummaryRows.length === 1 ? halfTaxAmount : row.cgstAmount).toFixed(2)}</td>
+                    <td className="py-1 px-2 text-right">{(hsnSummaryRows.length === 1 ? cgstAmount : row.cgstAmount).toFixed(2)}</td>
                     <td className="py-1 px-2">{row.halfTaxRate}%</td>
-                    <td className="py-1 px-2 text-right">{(hsnSummaryRows.length === 1 ? halfTaxAmount : row.sgstAmount).toFixed(2)}</td>
+                    <td className="py-1 px-2 text-right">{(hsnSummaryRows.length === 1 ? sgstAmount : row.sgstAmount).toFixed(2)}</td>
                     <td className="py-1 px-2 text-right font-bold">{(hsnSummaryRows.length === 1 ? totalTax : row.totalTaxAmount).toFixed(2)}</td>
                   </tr>
                 ))
@@ -324,9 +345,9 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
                   <td className="py-1 px-2 font-semibold">997319</td>
                   <td className="py-1 px-2 text-right">{taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                   <td className="py-1 px-2">{halfTaxRate}%</td>
-                  <td className="py-1 px-2 text-right">{halfTaxAmount.toFixed(2)}</td>
+                  <td className="py-1 px-2 text-right">{cgstAmount.toFixed(2)}</td>
                   <td className="py-1 px-2">{halfTaxRate}%</td>
-                  <td className="py-1 px-2 text-right">{halfTaxAmount.toFixed(2)}</td>
+                  <td className="py-1 px-2 text-right">{sgstAmount.toFixed(2)}</td>
                   <td className="py-1 px-2 text-right font-bold">{totalTax.toFixed(2)}</td>
                 </tr>
               )}

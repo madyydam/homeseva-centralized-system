@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@homeseva/db';
+import { prisma, resolveBusiness } from '@homeseva/db';
 import { getCurrentSuperAdminSession } from '@/lib/authSession';
 import { sendMemberWelcomeCredentialsEmail } from '@/lib/email';
-import { hashCredential, isBcryptHash } from '@/lib/crypto';
+import { hashCredential } from '@/lib/crypto';
+import { asNonEmptyString, asString, serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,19 +15,17 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    let businessId = searchParams.get('businessId');
-    const businessSlug = searchParams.get('businessSlug');
-    const roleId = searchParams.get('roleId');
-    const subcompany = searchParams.get('subcompany') || searchParams.get('subcompanySlug');
+    let businessId = asNonEmptyString(searchParams.get('businessId'));
+    const businessSlug = asNonEmptyString(searchParams.get('businessSlug'));
+    const roleId = asNonEmptyString(searchParams.get('roleId'));
+    const subcompany = asNonEmptyString(searchParams.get('subcompany') || searchParams.get('subcompanySlug'));
 
     if (!businessId && businessSlug) {
-      const biz = await prisma.business.findFirst({
-        where: { slug: businessSlug },
-        select: { id: true },
-      });
-      if (biz?.id) {
-        businessId = biz.id;
+      const biz = await resolveBusiness(businessSlug);
+      if (!biz?.id) {
+        return NextResponse.json({ success: false, error: 'Business workspace not found.' }, { status: 404 });
       }
+      businessId = biz.id;
     }
 
     const members = await prisma.roleMember.findMany({
@@ -38,7 +37,6 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'asc' },
     });
 
-    // Passwords and PINs are strictly masked in all responses (Zero-Trust Security)
     const sanitizedMembers = members.map((m: any) => ({
       id: m.id,
       business_id: m.businessId,
@@ -56,8 +54,8 @@ export async function GET(req: NextRequest) {
     }));
 
     return NextResponse.json({ success: true, members: sanitizedMembers });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'api/members GET', 'Failed to fetch members.');
   }
 }
 
@@ -68,31 +66,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized: Super Admin access required' }, { status: 401 });
     }
 
-    const body = await req.json();
-    const {
-      business_id,
-      role_id,
-      name,
-      email,
-      password,
-      pin,
-      subcompany,
-      company_name,
-      action,
-      member_id,
-    } = body;
+    const body = await req.json().catch(() => ({}));
+    const action = asNonEmptyString(body?.action);
 
-    // ── Resend Credentials Email Action ──
+    // ── Resend onboarding notice (never emails encrypted placeholder or fakes success — B33) ──
     if (action === 'resend_email') {
-      const targetId = member_id || body.id;
+      const targetId = asNonEmptyString(body?.member_id || body?.id);
       if (!targetId) {
         return NextResponse.json({ success: false, error: 'Member ID is required to resend email' }, { status: 400 });
       }
 
-      const m = await prisma.roleMember.findUnique({
-        where: { id: targetId },
-      });
-
+      const m = await prisma.roleMember.findUnique({ where: { id: targetId } });
       if (!m) {
         return NextResponse.json({ success: false, error: 'Member not found' }, { status: 404 });
       }
@@ -102,52 +86,71 @@ export async function POST(req: NextRequest) {
         select: { name: true, slug: true },
       });
 
-      const cName = company_name || b?.name || 'HomeSeva Business';
-      const bSlug = b?.slug || 'adjs';
-
       const mailRes = await sendMemberWelcomeCredentialsEmail({
         to: m.email,
         memberName: m.name,
-        companyName: cName,
-        subcompany: subcompany || undefined,
+        companyName: asNonEmptyString(body?.company_name) || b?.name || 'HomeSeva Business',
+        subcompany: asNonEmptyString(body?.subcompany) || undefined,
         role: m.roleId,
         email: m.email,
-        password: isBcryptHash(m.password) ? '(already encrypted / confidential)' : m.password,
-        pin: isBcryptHash(m.pin) ? '(already encrypted / confidential)' : m.pin,
-        businessSlug: bSlug,
+        businessSlug: b?.slug || 'adjs',
+        isReminderOnly: true,
       });
+
+      if (!mailRes.success) {
+        return NextResponse.json({
+          success: false,
+          emailDispatched: false,
+          emailError: mailRes.error || 'Failed to dispatch email',
+          error: `Failed to dispatch email: ${mailRes.error || 'SMTP error'}`,
+        }, { status: 502 });
+      }
 
       return NextResponse.json({
         success: true,
-        emailDispatched: mailRes.success,
-        emailError: mailRes.error,
-        message: mailRes.success
-          ? `Credentials card email re-sent to ${m.email} successfully!`
-          : `Failed to dispatch email: ${mailRes.error}`,
+        emailDispatched: true,
+        message: `Access reminder email sent to ${m.email}.`,
       });
     }
 
     // ── Standard Member Creation ──
-    if (!business_id || !role_id || !name || !email || !password || !pin) {
+    const businessIdRaw = asNonEmptyString(body?.business_id);
+    const roleId = asNonEmptyString(body?.role_id);
+    const cleanName = asNonEmptyString(body?.name);
+    const cleanEmail = asNonEmptyString(body?.email).toLowerCase();
+    const rawPassword = asString(body?.password);
+    const cleanPin = asNonEmptyString(body?.pin);
+    const subcompany = asNonEmptyString(body?.subcompany);
+    const companyName = asNonEmptyString(body?.company_name);
+
+    if (!businessIdRaw || !roleId || !cleanName || !cleanEmail || !rawPassword.trim() || !cleanPin) {
       return NextResponse.json({
         success: false,
         error: 'All fields are required: business_id, role_id, name, email, password, pin',
       }, { status: 400 });
     }
+    if (rawPassword.length < 8) {
+      return NextResponse.json({ success: false, error: 'Password must be at least 8 characters long.' }, { status: 400 });
+    }
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      return NextResponse.json({ success: false, error: 'PIN must be 4 to 6 numeric digits.' }, { status: 400 });
+    }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPassword = password.trim();
-    const cleanPin = pin.trim();
-    const cleanName = name.trim();
+    const biz = await resolveBusiness(businessIdRaw);
+    if (!biz) {
+      return NextResponse.json({ success: false, error: 'Business workspace not found.' }, { status: 404 });
+    }
 
-    const passwordHash = await hashCredential(cleanPassword);
-    const pinHash = await hashCredential(cleanPin);
-    const targetSubcompany = (body.subcompany_slug || subcompany || 'SHARED').trim();
+    const [passwordHash, pinHash] = await Promise.all([
+      hashCredential(rawPassword),
+      hashCredential(cleanPin),
+    ]);
+    const targetSubcompany = asNonEmptyString(body?.subcompany_slug || subcompany) || 'SHARED';
 
     const newMember = await prisma.roleMember.create({
       data: {
-        businessId: business_id,
-        roleId: role_id,
+        businessId: biz.id,
+        roleId,
         subcompanySlug: targetSubcompany,
         name: cleanName,
         email: cleanEmail,
@@ -157,39 +160,25 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 1. Fetch business metadata for rich card email
-    const biz = await prisma.business.findUnique({
-      where: { id: business_id },
-      select: { name: true, slug: true },
-    });
-
-    const targetCompanyName = company_name || biz?.name || 'HomeSeva Business';
-    const targetBusinessSlug = biz?.slug || 'adjs';
-
-    // 2. Automatically dispatch colorful credential card email via SMTP!
     let emailDispatched = false;
     let emailError: string | null = null;
-
     try {
       const mailRes = await sendMemberWelcomeCredentialsEmail({
         to: cleanEmail,
         memberName: cleanName,
-        companyName: targetCompanyName,
+        companyName: companyName || biz.name || 'HomeSeva Business',
         subcompany: subcompany || undefined,
-        role: role_id,
+        role: roleId,
         email: cleanEmail,
-        password: cleanPassword,
-        pin: cleanPin,
-        businessSlug: targetBusinessSlug,
+        businessSlug: biz.slug,
+        passwordHint: 'Set by administrator — please change after your first sign-in.',
+        isReminderOnly: false,
       });
-
       emailDispatched = mailRes.success;
-      if (!mailRes.success) {
-        emailError = mailRes.error || 'Failed to dispatch email';
-      }
-    } catch (mailErr: any) {
+      if (!mailRes.success) emailError = mailRes.error || 'Failed to dispatch email';
+    } catch (mailErr) {
       console.error('SMTP automated dispatch exception:', mailErr);
-      emailError = mailErr?.message || 'SMTP exception';
+      emailError = 'SMTP dispatch failed';
     }
 
     return NextResponse.json({
@@ -210,11 +199,11 @@ export async function POST(req: NextRequest) {
       emailDispatched,
       emailError,
       message: emailDispatched
-        ? `Member "${cleanName}" allotted! Credentials card email automatically sent to ${cleanEmail}.`
+        ? `Member "${cleanName}" allotted and onboarding email sent to ${cleanEmail}.`
         : `Member allotted to database. (Email notice: ${emailError || 'pending'})`,
     });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'api/members POST', 'Failed to process member request.');
   }
 }
 
@@ -225,23 +214,53 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized: Super Admin access required' }, { status: 401 });
     }
 
-    const body = await req.json();
-    const { id, name, email, password, pin, is_active, resendCredentials, company_name, subcompany } = body;
-
+    const body = await req.json().catch(() => ({}));
+    const id = asNonEmptyString(body?.id);
     if (!id) {
       return NextResponse.json({ success: false, error: 'Member id is required' }, { status: 400 });
     }
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
-    if (name !== undefined) updatePayload.name = name.trim();
-    if (email !== undefined) updatePayload.email = email.trim().toLowerCase();
-    if (password !== undefined && password !== '' && password !== '••••••••') {
-      updatePayload.password = await hashCredential(password.trim());
+    let revokeSessions = false;
+
+    if (body?.name !== undefined) {
+      const cleanName = asNonEmptyString(body.name);
+      if (!cleanName) return NextResponse.json({ success: false, error: 'Name cannot be empty.' }, { status: 400 });
+      updatePayload.name = cleanName;
     }
-    if (pin !== undefined && pin !== '' && pin !== '••••') {
-      updatePayload.pin = await hashCredential(pin.trim());
+    if (body?.email !== undefined) {
+      const cleanEmail = asNonEmptyString(body.email).toLowerCase();
+      if (!cleanEmail) return NextResponse.json({ success: false, error: 'Email cannot be empty.' }, { status: 400 });
+      updatePayload.email = cleanEmail;
     }
-    if (is_active !== undefined) updatePayload.isActive = is_active;
+    if (body?.password !== undefined && body.password !== '' && body.password !== '••••••••') {
+      if (typeof body.password !== 'string' || !body.password.trim()) {
+        return NextResponse.json({ success: false, error: 'Password cannot be whitespace only.' }, { status: 400 });
+      }
+      if (body.password.length < 8) {
+        return NextResponse.json({ success: false, error: 'Password must be at least 8 characters long.' }, { status: 400 });
+      }
+      updatePayload.password = await hashCredential(body.password);
+      revokeSessions = true;
+    }
+    if (body?.pin !== undefined && body.pin !== '' && body.pin !== '••••') {
+      const cleanPin = asNonEmptyString(body.pin);
+      if (!/^\d{4,6}$/.test(cleanPin)) {
+        return NextResponse.json({ success: false, error: 'PIN must be 4 to 6 numeric digits.' }, { status: 400 });
+      }
+      updatePayload.pin = await hashCredential(cleanPin);
+      revokeSessions = true;
+    }
+    if (body?.is_active !== undefined) {
+      if (typeof body.is_active !== 'boolean') {
+        return NextResponse.json({ success: false, error: 'is_active must be boolean.' }, { status: 400 });
+      }
+      updatePayload.isActive = body.is_active;
+      if (!body.is_active) revokeSessions = true;
+    }
+    if (revokeSessions) {
+      updatePayload.tokenVersion = { increment: 1 };
+    }
 
     const data = await prisma.roleMember.update({
       where: { id },
@@ -250,30 +269,26 @@ export async function PATCH(req: NextRequest) {
 
     let emailDispatched = false;
     let emailError: string | null = null;
-
-    // If credentials updated or resend explicitly requested, dispatch updated card email
-    if (resendCredentials || (password && password !== '••••••••') || (pin && pin !== '••••')) {
+    if (body?.resendCredentials === true || revokeSessions) {
       try {
         const biz = await prisma.business.findUnique({
           where: { id: data.businessId },
           select: { name: true, slug: true },
         });
-
         const mailRes = await sendMemberWelcomeCredentialsEmail({
           to: data.email,
           memberName: data.name,
-          companyName: company_name || biz?.name || 'HomeSeva Business',
-          subcompany: subcompany || undefined,
+          companyName: asNonEmptyString(body?.company_name) || biz?.name || 'HomeSeva Business',
+          subcompany: asNonEmptyString(body?.subcompany) || undefined,
           role: data.roleId,
           email: data.email,
-          password: (password && password !== '••••••••') ? password.trim() : '(unchanged / confidential)',
-          pin: (pin && pin !== '••••') ? pin.trim() : '(unchanged / confidential)',
           businessSlug: biz?.slug || 'adjs',
+          isReminderOnly: true,
         });
         emailDispatched = mailRes.success;
         if (!mailRes.success) emailError = mailRes.error || null;
-      } catch (err: any) {
-        emailError = err?.message;
+      } catch {
+        emailError = 'SMTP dispatch failed';
       }
     }
 
@@ -294,8 +309,8 @@ export async function PATCH(req: NextRequest) {
       emailDispatched,
       emailError,
     });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'api/members PATCH', 'Failed to update member.');
   }
 }
 
@@ -307,18 +322,16 @@ export async function DELETE(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const id = searchParams.get('id');
+    const id = asNonEmptyString(searchParams.get('id'));
 
     if (!id) {
       return NextResponse.json({ success: false, error: 'Member id is required' }, { status: 400 });
     }
 
-    await prisma.roleMember.delete({
-      where: { id },
-    });
+    await prisma.roleMember.delete({ where: { id } });
 
     return NextResponse.json({ success: true, message: 'Member deleted successfully' });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'api/members DELETE', 'Failed to delete member.');
   }
 }

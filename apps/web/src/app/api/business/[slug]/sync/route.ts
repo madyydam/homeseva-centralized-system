@@ -1,34 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma, resolveBusiness } from '@homeseva/db';
 import { getCurrentSuperAdminSession, getCurrentStaffSession } from '@/lib/authSession';
+import { serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
-/**
- * Normalizes multi-tenant business slug aliases to canonical keys.
- */
-function normalizeSlug(slug: string | null | undefined): string {
+const MAX_WORKSPACE_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB cap (B44)
+const SAFE_SECTION_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+function safeDecodeLower(slug: string | null | undefined): string {
   if (!slug) return '';
-  const s = slug.toLowerCase().trim();
-  if (s === 'printbooth' || s === 'adjs') return 'adjs';
-  if (s === 'crockery-rental' || s === 'horeca-essentials' || s === 'essentials-sales') return 'horeca-essentials';
-  if (s === '3' || s === 'gentle-hair-wigs') return 'gentle-hair-wigs';
-  return s;
+  try {
+    return decodeURIComponent(slug).toLowerCase().trim();
+  } catch {
+    return slug.toLowerCase().trim();
+  }
 }
 
-/**
- * Validates caller identity: Super Admin gets universal access;
- * Staff session must strictly match the target tenant.
- */
 async function verifyAccess(requestedSlug: string): Promise<{
   authorized: boolean;
   isSuperAdmin: boolean;
   status?: number;
   error?: string;
+  business?: NonNullable<Awaited<ReturnType<typeof resolveBusiness>>>;
 }> {
+  const cleanRequested = safeDecodeLower(requestedSlug);
+  const targetBiz = await resolveBusiness(cleanRequested);
+  if (!targetBiz) {
+    return {
+      authorized: false,
+      isSuperAdmin: false,
+      status: 404,
+      error: `Business not found for '${requestedSlug}'`,
+    };
+  }
+
   const saSession = await getCurrentSuperAdminSession();
   if (saSession?.isSuperAdmin) {
-    return { authorized: true, isSuperAdmin: true };
+    return { authorized: true, isSuperAdmin: true, business: targetBiz };
   }
 
   const staffSession = await getCurrentStaffSession();
@@ -41,10 +50,8 @@ async function verifyAccess(requestedSlug: string): Promise<{
     };
   }
 
-  const sessionCanonical = normalizeSlug(staffSession.businessSlug);
-  const targetCanonical = normalizeSlug(requestedSlug);
-
-  if (sessionCanonical !== targetCanonical) {
+  const staffBiz = await resolveBusiness(staffSession.businessSlug);
+  if (!staffBiz || staffBiz.id !== targetBiz.id) {
     return {
       authorized: false,
       isSuperAdmin: false,
@@ -53,100 +60,84 @@ async function verifyAccess(requestedSlug: string): Promise<{
     };
   }
 
-  return { authorized: true, isSuperAdmin: false };
+  // Strict HoReCa subcompany vertical isolation (B44)
+  if (targetBiz.slug === 'horeca-essentials') {
+    if (cleanRequested === 'crockery-rental' && staffSession.subcompanySlug !== 'crockery-rental') {
+      return {
+        authorized: false,
+        isSuperAdmin: false,
+        status: 403,
+        error: 'Forbidden: Cross-vertical access denied.',
+      };
+    }
+    if (cleanRequested === 'essentials-sales' && staffSession.subcompanySlug !== 'essentials-sales') {
+      return {
+        authorized: false,
+        isSuperAdmin: false,
+        status: 403,
+        error: 'Forbidden: Cross-vertical access denied.',
+      };
+    }
+  }
+
+  return { authorized: true, isSuperAdmin: false, business: targetBiz };
 }
 
-/**
- * GET /api/business/[slug]/sync
- * Retrieves the JSON workspace snapshot for a given business and section.
- */
 export async function GET(
   req: NextRequest,
   { params }: { params: { slug: string } }
 ) {
   try {
-    const requestedSlug = params.slug;
-    const auth = await verifyAccess(requestedSlug);
-    if (!auth.authorized) {
+    const auth = await verifyAccess(params.slug);
+    if (!auth.authorized || !auth.business) {
       return NextResponse.json(
         { success: false, error: auth.error },
         { status: auth.status || 401 }
       );
     }
 
-    const biz = await resolveBusiness(requestedSlug);
-    if (!biz) {
-      return NextResponse.json(
-        { success: false, error: `Business not found for '${requestedSlug}'` },
-        { status: 404 }
-      );
-    }
-
     const url = new URL(req.url);
-    const section = url.searchParams.get('section') || 'main';
+    const rawSection = (url.searchParams.get('section') || 'main').trim();
+    if (!SAFE_SECTION_RE.test(rawSection)) {
+      return NextResponse.json({ success: false, error: 'Invalid section identifier.' }, { status: 400 });
+    }
 
     const record = await prisma.businessWorkspaceData.findUnique({
       where: {
         businessId_section: {
-          businessId: biz.id,
-          section,
+          businessId: auth.business.id,
+          section: rawSection,
         },
       },
     });
 
     return NextResponse.json({
       success: true,
-      businessId: biz.id,
-      slug: biz.slug,
-      section,
+      businessId: auth.business.id,
+      slug: auth.business.slug,
+      section: rawSection,
       data: record?.data ?? null,
       updatedAt: record?.updatedAt ?? null,
     });
-  } catch (err: any) {
-    console.error('[business/[slug]/sync GET error]', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Internal server error' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'business/[slug]/sync GET', 'Failed to load workspace data.');
   }
 }
 
-/**
- * POST /api/business/[slug]/sync
- * Atomically persists or updates the JSON workspace snapshot in PostgreSQL.
- */
 export async function POST(
   req: NextRequest,
   { params }: { params: { slug: string } }
 ) {
   try {
-    const requestedSlug = params.slug;
-    const auth = await verifyAccess(requestedSlug);
-    if (!auth.authorized) {
+    const auth = await verifyAccess(params.slug);
+    if (!auth.authorized || !auth.business) {
       return NextResponse.json(
         { success: false, error: auth.error },
         { status: auth.status || 401 }
       );
     }
 
-    const biz = await resolveBusiness(requestedSlug);
-    if (!biz) {
-      return NextResponse.json(
-        { success: false, error: `Business not found for '${requestedSlug}'` },
-        { status: 404 }
-      );
-    }
-
-    let body: any;
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json(
-        { success: false, error: 'Invalid JSON request payload' },
-        { status: 400 }
-      );
-    }
-
+    const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || body.data === undefined) {
       return NextResponse.json(
         { success: false, error: 'Missing required "data" field in payload' },
@@ -158,16 +149,47 @@ export async function POST(
       typeof body.section === 'string' && body.section.trim()
         ? body.section.trim()
         : 'main';
+    if (!SAFE_SECTION_RE.test(section)) {
+      return NextResponse.json({ success: false, error: 'Invalid section identifier.' }, { status: 400 });
+    }
+
+    const serialized = JSON.stringify(body.data);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_WORKSPACE_PAYLOAD_BYTES) {
+      return NextResponse.json(
+        { success: false, error: 'Workspace payload exceeds 2 MB limit.' },
+        { status: 413 }
+      );
+    }
+
+    // Optimistic concurrency check when expectedUpdatedAt is supplied (B44)
+    const expectedUpdatedAt = typeof body.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : null;
+    if (expectedUpdatedAt) {
+      const existing = await prisma.businessWorkspaceData.findUnique({
+        where: { businessId_section: { businessId: auth.business.id, section } },
+        select: { updatedAt: true },
+      });
+      if (existing && existing.updatedAt.toISOString() !== expectedUpdatedAt) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Workspace was updated elsewhere. Please refresh and try again.',
+            conflict: true,
+            serverUpdatedAt: existing.updatedAt.toISOString(),
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     const saved = await prisma.businessWorkspaceData.upsert({
       where: {
         businessId_section: {
-          businessId: biz.id,
+          businessId: auth.business.id,
           section,
         },
       },
       create: {
-        businessId: biz.id,
+        businessId: auth.business.id,
         section,
         data: body.data,
       },
@@ -178,16 +200,12 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      businessId: biz.id,
-      slug: biz.slug,
+      businessId: auth.business.id,
+      slug: auth.business.slug,
       section: saved.section,
       updatedAt: saved.updatedAt,
     });
-  } catch (err: any) {
-    console.error('[business/[slug]/sync POST error]', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Internal server error' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'business/[slug]/sync POST', 'Failed to save workspace data.');
   }
 }

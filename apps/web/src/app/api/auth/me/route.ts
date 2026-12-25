@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
+import { prisma } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import { sanitizeServerError } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,16 +10,28 @@ export async function GET() {
     // 1. Check staff session
     const staffSession = await getCurrentStaffSession();
     if (staffSession) {
+      const memberId = staffSession.memberId || staffSession.sub;
+      let memberCreatedAt: string | undefined;
+      try {
+        const m = await prisma.roleMember.findUnique({
+          where: { id: memberId },
+          select: { createdAt: true },
+        });
+        memberCreatedAt = m?.createdAt?.toISOString();
+      } catch {}
+
       return NextResponse.json({
         authenticated: true,
         isSuperAdmin: false,
         sub: staffSession.sub,
         role: staffSession.role,
         businessSlug: staffSession.businessSlug,
+        subcompanySlug: staffSession.subcompanySlug,
         username: staffSession.username,
-        memberId: staffSession.memberId || staffSession.sub,
+        memberId,
         memberName: staffSession.memberName || staffSession.username || 'Staff Member',
         email: staffSession.email || '',
+        memberCreatedAt,
       });
     }
 
@@ -40,10 +54,10 @@ export async function GET() {
       authenticated: false,
       error: 'No active session found',
     }, { status: 401 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     return NextResponse.json({
       authenticated: false,
-      error: err.message,
+      error: sanitizeServerError(err, 'auth/me', 'Failed to verify session'),
     }, { status: 500 });
   }
 }

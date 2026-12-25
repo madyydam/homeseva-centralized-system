@@ -1,19 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@homeseva/db';
+import {
+  asNonEmptyString,
+  asString,
+  checkRateLimit,
+  getClientIp,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
+const ALLOWED_FIELDS = new Set(['username', 'password', 'pin4', 'pin8']);
+
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { field, value } = body;
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`sa_verify:${ip}`, 15, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          matched: false,
+          locked: true,
+          error: `Too many verification attempts. Please retry in ${rl.retryAfterSeconds} second(s).`,
+        },
+        { status: 429 }
+      );
+    }
 
-    if (!field || typeof value !== 'string') {
+    const body = await req.json().catch(() => ({}));
+    const field = asNonEmptyString(body?.field);
+    const rawValue = asString(body?.value);
+
+    if (!ALLOWED_FIELDS.has(field) || typeof body?.value !== 'string') {
       return NextResponse.json({ success: false, matched: false, error: 'Invalid input' }, { status: 400 });
     }
 
-    const cleanVal = value.trim();
+    const cleanVal = field === 'password' ? rawValue : rawValue.trim();
     if (!cleanVal) {
       return NextResponse.json({ success: true, matched: false });
     }
@@ -30,7 +54,7 @@ export async function POST(req: NextRequest) {
       }, { status: 503 });
     }
 
-    // Check lockout status
+    // Check lockout status — return 403 when locked (never mutate global lock on unauthenticated probes)
     if (adminRecord.lockedUntil) {
       const lockExpiry = new Date(adminRecord.lockedUntil).getTime();
       const now = Date.now();
@@ -40,8 +64,8 @@ export async function POST(req: NextRequest) {
           success: false,
           matched: false,
           locked: true,
-          error: `Account is locked due to 5 consecutive failed attempts. Please retry in ${remainingMinutes} minute(s).`,
-        });
+          error: `Account is locked due to consecutive failed attempts. Please retry in ${remainingMinutes} minute(s).`,
+        }, { status: 403 });
       }
     }
 
@@ -56,40 +80,18 @@ export async function POST(req: NextRequest) {
       matched = await bcrypt.compare(cleanVal, adminRecord.pin8Hash).catch(() => false);
     }
 
+    // Never reset failedAttempts/lockedUntil on a single-factor probe, and never globally lock
+    // the primary account from unauthenticated per-field probes (per-IP rate limit handles abuse).
     if (!matched) {
-      const newAttempts = (adminRecord.failedAttempts || 0) + 1;
-      const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-      if (newAttempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 1 * 60 * 1000);
-      }
-      await prisma.superAdminCredentials.update({
-        where: { id: 'primary' },
-        data: updatePayload,
-      });
-
-      const remaining = 5 - newAttempts;
-      const warningMsg = remaining > 0 && remaining <= 3
-        ? ` (${remaining} attempt(s) remaining before 1-minute lock)`
-        : '';
-
       return NextResponse.json({
         success: true,
         matched: false,
-        error: `Credential does not match.${warningMsg}`,
-      });
-    }
-
-    // Success! Reset failed attempts if any
-    if (adminRecord.failedAttempts > 0) {
-      await prisma.superAdminCredentials.update({
-        where: { id: 'primary' },
-        data: { failedAttempts: 0, lockedUntil: null },
+        error: 'Credential does not match.',
       });
     }
 
     return NextResponse.json({ success: true, matched: true });
-  } catch (err: any) {
-    console.error('Error verifying super admin field:', err);
-    return NextResponse.json({ success: false, matched: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'super-admin/verify-field', 'Verification failed. Please try again.');
   }
 }

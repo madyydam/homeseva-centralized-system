@@ -32,8 +32,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -169,6 +167,7 @@ CREATE TABLE IF NOT EXISTS public."crockery_invoices" (
   "financial_year" TEXT NOT NULL DEFAULT '2026-27',
   "booking_id" TEXT,
   "booking_number" TEXT NOT NULL,
+  "customer_id" TEXT,
   "customer_name" TEXT NOT NULL,
   "customer_phone" TEXT NOT NULL,
   "customer_address" TEXT NOT NULL,
@@ -207,10 +206,10 @@ CREATE TABLE IF NOT EXISTS public."crockery_invoice_lines" (
   "description" TEXT NOT NULL,
   "particulars" TEXT,
   "hsn_sac" TEXT DEFAULT '997319',
-  "quantity" INTEGER NOT NULL DEFAULT 1,
+  "quantity" DECIMAL(12, 2) NOT NULL DEFAULT 1,
   "rate" DECIMAL(12, 2) NOT NULL DEFAULT 0,
   "per" TEXT DEFAULT 'Nos',
-  "days" INTEGER DEFAULT 1,
+  "days" DECIMAL(12, 2) DEFAULT 1,
   "amount" DECIMAL(12, 2) NOT NULL DEFAULT 0,
   "type" TEXT NOT NULL DEFAULT 'rent',
   CONSTRAINT "crockery_invoice_lines_pkey" PRIMARY KEY ("id")
@@ -220,6 +219,7 @@ CREATE TABLE IF NOT EXISTS public."crockery_payments" (
   "id" TEXT NOT NULL,
   "business_id" TEXT NOT NULL DEFAULT 'horeca-essentials',
   "booking_id" TEXT,
+  "invoice_id" TEXT,
   "booking_number" TEXT NOT NULL,
   "customer_id" TEXT,
   "customer_name" TEXT NOT NULL,
@@ -286,10 +286,12 @@ CREATE INDEX IF NOT EXISTS "crockery_stock_movements_item_id_idx" ON public."cro
 CREATE UNIQUE INDEX IF NOT EXISTS "crockery_invoices_invoice_number_key" ON public."crockery_invoices"("invoice_number");
 CREATE INDEX IF NOT EXISTS "crockery_invoices_business_id_idx" ON public."crockery_invoices"("business_id");
 CREATE INDEX IF NOT EXISTS "crockery_invoices_booking_id_idx" ON public."crockery_invoices"("booking_id");
+CREATE INDEX IF NOT EXISTS "crockery_invoices_customer_id_idx" ON public."crockery_invoices"("customer_id");
 CREATE INDEX IF NOT EXISTS "crockery_invoices_status_idx" ON public."crockery_invoices"("status");
 CREATE INDEX IF NOT EXISTS "crockery_invoice_lines_invoice_id_idx" ON public."crockery_invoice_lines"("invoice_id");
 CREATE INDEX IF NOT EXISTS "crockery_payments_business_id_idx" ON public."crockery_payments"("business_id");
 CREATE INDEX IF NOT EXISTS "crockery_payments_booking_id_idx" ON public."crockery_payments"("booking_id");
+CREATE INDEX IF NOT EXISTS "crockery_payments_invoice_id_idx" ON public."crockery_payments"("invoice_id");
 CREATE INDEX IF NOT EXISTS "crockery_package_combos_business_id_idx" ON public."crockery_package_combos"("business_id");
 CREATE UNIQUE INDEX IF NOT EXISTS "crockery_business_profile_business_id_key" ON public."crockery_business_profile"("business_id");
 

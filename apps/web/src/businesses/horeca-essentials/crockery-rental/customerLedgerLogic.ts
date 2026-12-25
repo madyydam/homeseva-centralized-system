@@ -303,7 +303,12 @@ export function buildCustomerLedgerStatement(params: {
   } = params;
 
   const custNorm = normStr(customer.name);
-  const custInvoices = invoices.filter((inv) => normStr(inv.customer_name) === custNorm);
+  const custInvoices = invoices.filter((inv) => {
+    if (inv.customer_id && customer.id) {
+      return inv.customer_id === customer.id;
+    }
+    return normStr(inv.customer_name) === custNorm;
+  });
   const custPayments = payments.filter(
     (p) => (p.customer_id && p.customer_id === customer.id) || normStr(p.customer_name) === custNorm
   );
@@ -686,8 +691,11 @@ export function buildLedgerCsvContent(
   const rows = buildLedgerExportRows(statement, customer, periodLabel);
   const headers = ['Date', 'Particulars', 'Vch Type', 'Vch / Ref No', 'Debit (₹)', 'Credit (₹)', 'Balance (₹)'];
   const escapeCell = (v: string | number) => {
-    const str = String(v ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    let str = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
+    if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
@@ -772,15 +780,52 @@ export function applyPaymentToInvoices(
   }
 
   if (exactInv) {
-    const nextBalance = Math.max(0, roundMoney((exactInv.balance_due || 0) - payment.amount));
+    const due = Math.max(0, roundMoney(exactInv.balance_due || 0));
+    const applied = Math.min(due, roundMoney(payment.amount));
+    const nextBalance = Math.max(0, roundMoney(due - applied));
     const updated: Invoice = {
       ...exactInv,
       balance_due: nextBalance,
       status: nextBalance === 0 ? 'paid' : 'final',
     };
+    const updatedList: Invoice[] = [updated];
+    const allocationById = new Map<string, Invoice>([[updated.id, updated]]);
+
+    // Cascade any excess overpayment FIFO across the customer's other unpaid bills (B56)
+    let excess = roundMoney(payment.amount - applied);
+    if (excess > 0 && custNorm) {
+      const others = invoices
+        .filter(
+          (i) =>
+            i.id !== exactInv!.id &&
+            ((exactInv!.customer_id && i.customer_id === exactInv!.customer_id) ||
+              normStr(i.customer_name) === custNorm) &&
+            (i.balance_due || 0) > 0
+        )
+        .sort((a, b) => {
+          const ka = toDateKey(a.issued_at);
+          const kb = toDateKey(b.issued_at);
+          return ka !== kb ? (ka < kb ? -1 : 1) : 0;
+        });
+
+      for (const other of others) {
+        if (excess <= 0) break;
+        const deduct = Math.min(other.balance_due, excess);
+        const nb = Math.max(0, roundMoney(other.balance_due - deduct));
+        excess = roundMoney(excess - deduct);
+        const updOther: Invoice = {
+          ...other,
+          balance_due: nb,
+          status: nb === 0 ? 'paid' : 'final',
+        };
+        allocationById.set(updOther.id, updOther);
+        updatedList.push(updOther);
+      }
+    }
+
     return {
-      nextInvoices: invoices.map((i) => (i.id === exactInv!.id ? updated : i)),
-      updatedInvoices: [updated],
+      nextInvoices: invoices.map((i) => allocationById.get(i.id) || i),
+      updatedInvoices: updatedList,
     };
   }
 

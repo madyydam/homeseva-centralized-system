@@ -49,7 +49,8 @@ import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
 
 function normalizeCrockeryRole(raw?: string): UserRole {
   const val = (raw || '').trim().toLowerCase();
-  if (!val || val === 'owner' || val === 'super admin' || val === 'super_admin' || val === 'admin' || val === 'director') {
+  if (!val) return 'godown'; // Fail closed (B46)
+  if (val === 'owner' || val === 'super admin' || val === 'super_admin' || val === 'admin' || val === 'director') {
     return 'owner';
   }
   if (val === 'manager' || val.includes('manager')) {
@@ -58,13 +59,13 @@ function normalizeCrockeryRole(raw?: string): UserRole {
   if (val === 'godown' || val.includes('inventory') || val.includes('warehous')) {
     return 'godown';
   }
-  if (val === 'accountant' || val.includes('billing') || val.includes('finance') || val.includes('invoicing')) {
+  if (val === 'accountant' || val.includes('billing') || val.includes('finance') || val.includes('invoic')) {
     return 'accountant';
   }
   if (val === 'counter' || val.includes('logistics') || val.includes('supervisor') || val.includes('rental')) {
     return 'counter';
   }
-  return 'manager';
+  return 'godown'; // Fail closed to lowest privilege (B46)
 }
 
 export function CrockeryRentalApp({ role: propRole }: BusinessDashboardProps = {}) {
@@ -96,16 +97,41 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
     }
   }, [activeTab]);
 
-  // Modals state
+  // Modals state (store IDs so modal snapshots never go stale — B60)
   const [showNewBooking, setShowNewBooking] = useState(false);
-  const [dispatchBookingTarget, setDispatchBookingTarget] = useState<Booking | null>(null);
-  const [returnBookingTarget, setReturnBookingTarget] = useState<Booking | null>(null);
-  const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [dispatchBookingId, setDispatchBookingId] = useState<string | null>(null);
+  const [returnBookingId, setReturnBookingId] = useState<string | null>(null);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [autoDownloadInvoice, setAutoDownloadInvoice] = useState(false);
-  const [paymentBookingTarget, setPaymentBookingTarget] = useState<Booking | null>(null);
-  const [paymentInvoiceTarget, setPaymentInvoiceTarget] = useState<Invoice | null>(null);
+  const [paymentBookingId, setPaymentBookingId] = useState<string | null>(null);
+  const [paymentInvoiceId, setPaymentInvoiceId] = useState<string | null>(null);
 
-  const [bookingDetailTarget, setBookingDetailTarget] = useState<Booking | null>(null);
+  const [bookingDetailId, setBookingDetailId] = useState<string | null>(null);
+
+  const dispatchBookingTarget = useMemo(
+    () => (dispatchBookingId ? bookings.find((b) => b.id === dispatchBookingId) || null : null),
+    [dispatchBookingId, bookings]
+  );
+  const returnBookingTarget = useMemo(
+    () => (returnBookingId ? bookings.find((b) => b.id === returnBookingId) || null : null),
+    [returnBookingId, bookings]
+  );
+  const selectedInvoice = useMemo(
+    () => (selectedInvoiceId ? invoices.find((i) => i.id === selectedInvoiceId) || null : null),
+    [selectedInvoiceId, invoices]
+  );
+  const paymentBookingTarget = useMemo(
+    () => (paymentBookingId ? bookings.find((b) => b.id === paymentBookingId) || null : null),
+    [paymentBookingId, bookings]
+  );
+  const paymentInvoiceTarget = useMemo(
+    () => (paymentInvoiceId ? invoices.find((i) => i.id === paymentInvoiceId) || null : null),
+    [paymentInvoiceId, invoices]
+  );
+  const bookingDetailTarget = useMemo(
+    () => (bookingDetailId ? bookings.find((b) => b.id === bookingDetailId) || null : null),
+    [bookingDetailId, bookings]
+  );
 
   // Account Tap Menu (Logout + Reset Password)
   const [showAccountMenu, setShowAccountMenu] = useState(false);
@@ -550,12 +576,12 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
           {/* Active View Dispatcher */}
           {activeTab === 'dashboard' && (
             <DashboardView
-              onDispatchClick={(b) => setDispatchBookingTarget(b)}
-              onReturnClick={(b) => setReturnBookingTarget(b)}
+              onDispatchClick={(b) => setDispatchBookingId(b.id)}
+              onReturnClick={(b) => setReturnBookingId(b.id)}
               onNewBookingClick={() => setShowNewBooking(true)}
               onNavigateTab={(tab) => setActiveTab(tab)}
               onViewBooking={(b) => {
-                setBookingDetailTarget(b);
+                setBookingDetailId(b.id);
                 setActiveTab('bookings');
               }}
             />
@@ -572,19 +598,19 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
           {activeTab === 'bookings' && (
             <BookingsView
               initialSelectedBooking={bookingDetailTarget}
-              onDispatch={(b) => setDispatchBookingTarget(b)}
-              onReturn={(b) => setReturnBookingTarget(b)}
+              onDispatch={(b) => setDispatchBookingId(b.id)}
+              onReturn={(b) => setReturnBookingId(b.id)}
               onInvoice={(b) => {
                 setAutoDownloadInvoice(false);
                 const existing = invoices.find((inv) => inv.booking_id === b.id);
                 if (existing) {
-                  setSelectedInvoice(existing);
+                  setSelectedInvoiceId(existing.id);
                 } else {
                   const newInv = generateInvoice(b.id);
-                  setSelectedInvoice(newInv);
+                  setSelectedInvoiceId(newInv.id);
                 }
               }}
-              onPayment={(b) => setPaymentBookingTarget(b)}
+              onPayment={(b) => setPaymentBookingId(b.id)}
               onNewBooking={() => setShowNewBooking(true)}
             />
           )}
@@ -593,13 +619,13 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
             <InvoicesView
               onSelectInvoice={(inv) => {
                 setAutoDownloadInvoice(false);
-                setSelectedInvoice(inv);
+                setSelectedInvoiceId(inv.id);
               }}
               onDownloadInvoice={(inv) => {
                 setAutoDownloadInvoice(true);
-                setSelectedInvoice(inv);
+                setSelectedInvoiceId(inv.id);
               }}
-              onRecordPayment={(inv) => setPaymentInvoiceTarget(inv)}
+              onRecordPayment={(inv) => setPaymentInvoiceId(inv.id)}
             />
           )}
 
@@ -609,7 +635,7 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
             <CustomersView
               onSelectInvoice={(inv) => {
                 setAutoDownloadInvoice(false);
-                setSelectedInvoice(inv);
+                setSelectedInvoiceId(inv.id);
               }}
             />
           )}
@@ -638,17 +664,17 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
       {dispatchBookingTarget && (
         <DispatchModal
           booking={dispatchBookingTarget}
-          onClose={() => setDispatchBookingTarget(null)}
+          onClose={() => setDispatchBookingId(null)}
         />
       )}
 
       {returnBookingTarget && (
         <ReturnModal
           booking={returnBookingTarget}
-          onClose={() => setReturnBookingTarget(null)}
+          onClose={() => setReturnBookingId(null)}
           onViewInvoice={(inv) => {
-            setReturnBookingTarget(null);
-            setSelectedInvoice(inv);
+            setReturnBookingId(null);
+            setSelectedInvoiceId(inv.id);
           }}
         />
       )}
@@ -658,13 +684,13 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
           invoice={selectedInvoice}
           autoDownload={autoDownloadInvoice}
           onClose={() => {
-            setSelectedInvoice(null);
+            setSelectedInvoiceId(null);
             setAutoDownloadInvoice(false);
           }}
           onRecordPayment={(inv) => {
-            setSelectedInvoice(null);
+            setSelectedInvoiceId(null);
             setAutoDownloadInvoice(false);
-            setPaymentInvoiceTarget(inv);
+            setPaymentInvoiceId(inv.id);
           }}
         />
       )}
@@ -674,8 +700,8 @@ function MainApp({ displayRole }: { displayRole?: string | undefined }) {
           booking={paymentBookingTarget || undefined}
           invoice={paymentInvoiceTarget || undefined}
           onClose={() => {
-            setPaymentBookingTarget(null);
-            setPaymentInvoiceTarget(null);
+            setPaymentBookingId(null);
+            setPaymentInvoiceId(null);
           }}
         />
       )}

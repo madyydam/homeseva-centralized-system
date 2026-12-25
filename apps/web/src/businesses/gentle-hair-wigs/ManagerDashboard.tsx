@@ -421,8 +421,12 @@ export function ManagerDashboard({
     e.preventDefault();
     if (!amountInput.trim()) return;
 
+    const uid =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : String(Date.now()).slice(-6);
     const newOrder: OrderItem = {
-      id: `GHW-${currentBranch.substring(0, 3).toUpperCase()}-${String(data.orders.length + 1).padStart(3, '0')}`,
+      id: `GHW-${currentBranch.substring(0, 3).toUpperCase()}-${uid}`,
       clientName: clientNameInput.trim() || "Don't know",
       phone: phoneInput.trim(),
       wigType: wigTypeInput,
@@ -444,7 +448,7 @@ export function ManagerDashboard({
     setAmountInput('');
     setAdvanceInput('');
     setFittingDateInput('');
-  }, [clientNameInput, amountInput, phoneInput, wigTypeInput, densityInput, hairLengthInput, hairShadeInput, advanceInput, fittingDateInput, currentBranch, data.orders.length, refreshData]);
+  }, [clientNameInput, amountInput, phoneInput, wigTypeInput, densityInput, hairLengthInput, hairShadeInput, advanceInput, fittingDateInput, currentBranch, refreshData]);
 
   const handleAdvanceOrderStage = useCallback((orderId: string) => {
     gentleHairWigsDb.advanceOrderStage(currentBranch, orderId);
@@ -2696,7 +2700,7 @@ export function ManagerDashboard({
                   <p className="text-[10px] text-slate-500">Date: {activeInvoiceReceipt.invoiceDate}</p>
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] text-slate-400">GSTIN: 27AAACG1234F1Z5</span>
+                  <span className="text-[10px] text-slate-400">GSTIN: Configured per studio</span>
                   <p className="text-[10px] text-emerald-700 font-bold mt-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                     STATUS: {activeInvoiceReceipt.paymentStatus.toUpperCase()}
                   </p>
@@ -2726,18 +2730,27 @@ export function ManagerDashboard({
                         ₹ {activeInvoiceReceipt.subtotal.toLocaleString('en-IN')}
                       </td>
                     </tr>
-                    <tr className="text-slate-500 text-[11px]">
-                      <td className="py-1.5 px-3">Central GST (CGST @ 9%)</td>
-                      <td className="py-1.5 px-3 text-right font-mono">
-                        ₹ {Math.round(activeInvoiceReceipt.gstAmount / 2).toLocaleString('en-IN')}
-                      </td>
-                    </tr>
-                    <tr className="text-slate-500 text-[11px]">
-                      <td className="py-1.5 px-3">State GST (SGST @ 9%)</td>
-                      <td className="py-1.5 px-3 text-right font-mono">
-                        ₹ {Math.round(activeInvoiceReceipt.gstAmount / 2).toLocaleString('en-IN')}
-                      </td>
-                    </tr>
+                    {(() => {
+                      const totalGst = Number(activeInvoiceReceipt.gstAmount) || 0;
+                      const cgst = Math.round((totalGst / 2) * 100) / 100;
+                      const sgst = Math.round((totalGst - cgst) * 100) / 100;
+                      return (
+                        <>
+                          <tr className="text-slate-500 text-[11px]">
+                            <td className="py-1.5 px-3">Central GST (CGST @ 9%)</td>
+                            <td className="py-1.5 px-3 text-right font-mono">
+                              ₹ {cgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </td>
+                          </tr>
+                          <tr className="text-slate-500 text-[11px]">
+                            <td className="py-1.5 px-3">State GST (SGST @ 9%)</td>
+                            <td className="py-1.5 px-3 text-right font-mono">
+                              ₹ {sgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </td>
+                          </tr>
+                        </>
+                      );
+                    })()}
                   </tbody>
                   <tfoot className="bg-slate-50 border-t border-slate-200 font-bold">
                     <tr>

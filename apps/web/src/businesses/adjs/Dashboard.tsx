@@ -1141,25 +1141,12 @@ function EnterpriseDashboard({
 }
 
 export default function AdjsDashboard(props: BusinessDashboardProps) {
-  let role = props.role;
-  if (!role && typeof window !== 'undefined') {
-    try {
-      const cached =
-        localStorage.getItem('homeseva_session_adjs') ||
-        localStorage.getItem('homeseva_session_printbooth') ||
-        localStorage.getItem('homeseva_current_user');
-      if (cached) {
-        const payload = JSON.parse(cached);
-        if (payload.role) role = payload.role;
-      }
-    } catch {}
-  }
-  role = role || 'Staff';
+  // Trust authoritative server-derived role prop; never allow localStorage role tampering (B45)
+  const role = (props.role || '').trim() || 'Coldcaller';
+  const normalizedRole = role.toLowerCase();
+  const isColdcaller = normalizedRole.includes('call') || normalizedRole.includes('tele') || normalizedRole === 'staff';
 
-  const normalizedRole = (role || '').trim().toLowerCase();
-  const isColdcaller = normalizedRole.includes('call') || normalizedRole.includes('tele');
-
-  // STRICT ROLE SANDBOXING: Coldcaller MUST ONLY see their dedicated calling desk!
+  // STRICT ROLE SANDBOXING: Coldcaller / unknown role MUST ONLY see their dedicated calling desk!
   if (isColdcaller) {
     return <ColdcallerDashboard {...props} role={role} />;
   }

@@ -2329,7 +2329,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       min="0"
                       step="any"
                       value={transportCharge}
-                      onChange={(e) => setTransportCharge(Number(e.target.value) || 0)}
+                      onChange={(e) => setTransportCharge(Math.max(0, Number(e.target.value) || 0))}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold"
                     />
                   </div>
@@ -2343,7 +2343,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       min="0"
                       step="any"
                       value={effectiveDamageAmount}
-                      onChange={(e) => setDamageAmount(Number(e.target.value) || 0)}
+                      onChange={(e) => setDamageAmount(Math.max(0, Number(e.target.value) || 0))}
                       disabled={damageRows.length > 0}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold disabled:opacity-60"
                     />
@@ -2363,7 +2363,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       min="0"
                       step="any"
                       value={discountAmount}
-                      onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
+                      onChange={(e) => setDiscountAmount(Math.max(0, Number(e.target.value) || 0))}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold text-rose-600"
                     />
                   </div>
@@ -2377,7 +2377,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                       min="0"
                       step="any"
                       value={advancePaid}
-                      onChange={(e) => setAdvancePaid(Number(e.target.value) || 0)}
+                      onChange={(e) => setAdvancePaid(Math.max(0, Number(e.target.value) || 0))}
                       className="w-full rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground font-semibold text-emerald-600"
                     />
                   </div>

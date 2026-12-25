@@ -31,9 +31,12 @@ export function PwaRegistrar() {
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
-      // If user hasn't dismissed before in this session, show prompt
-      const dismissed = sessionStorage.getItem('homeseva_pwa_dismissed');
-      if (!dismissed) {
+      try {
+        const dismissed = sessionStorage.getItem('homeseva_pwa_dismissed');
+        if (!dismissed) {
+          setShowInstallBanner(true);
+        }
+      } catch {
         setShowInstallBanner(true);
       }
     };
@@ -54,19 +57,26 @@ export function PwaRegistrar() {
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const choiceResult = await deferredPrompt.userChoice;
-    if (choiceResult.outcome === 'accepted') {
-      setShowInstallBanner(false);
+    try {
+      await deferredPrompt.prompt();
+      const choiceResult = await deferredPrompt.userChoice;
+      if (choiceResult.outcome === 'accepted') {
+        setShowInstallBanner(false);
+      }
+    } catch {
+      // Prompt dismissed or unavailable
+    } finally {
+      setDeferredPrompt(null);
     }
-    setDeferredPrompt(null);
   };
 
   const handleDismiss = () => {
     setShowInstallBanner(false);
     setIsDismissed(true);
     if (typeof window !== 'undefined') {
-      sessionStorage.setItem('homeseva_pwa_dismissed', 'true');
+      try {
+        sessionStorage.setItem('homeseva_pwa_dismissed', 'true');
+      } catch {}
     }
   };
 

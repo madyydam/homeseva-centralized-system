@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { USER_SESSION_COOKIE, SUPER_ADMIN_COOKIE } from '@/lib/authSession';
+import { isHttpsRequest, serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const isHttps = req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';
+    const isHttps = isHttpsRequest(req);
     const clearCookieOptions = {
       httpOnly: true,
       secure: isHttps,
@@ -30,12 +31,7 @@ export async function POST(req: NextRequest) {
     response.cookies.set('homeseva_last_slug', '', { ...clearCookieOptions, httpOnly: false });
 
     return response;
-  } catch (err: any) {
-    console.error('Logout error:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'auth/logout', 'Logout failed.');
   }
-}
-
-export async function GET(req: NextRequest) {
-  return POST(req);
 }

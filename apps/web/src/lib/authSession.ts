@@ -3,11 +3,10 @@
 
 function getSecretKeyRaw(): string {
   const secret = process.env.AUTH_SECRET || process.env.JWT_SECRET;
-  if (!secret) {
+  if (!secret || secret.trim().length < 32) {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('CRITICAL SECURITY ERROR: AUTH_SECRET environment variable is missing.');
+      throw new Error('CRITICAL SECURITY ERROR: AUTH_SECRET (min 32 chars) environment variable is missing or too short.');
     }
-    // Safe development-only fallback
     return 'dev_insecure_auth_secret_key_minimum_32_characters_long_for_hmac';
   }
   return secret;
@@ -74,6 +73,7 @@ export interface SessionPayload {
   memberId?: string;
   memberName?: string;
   email?: string;
+  tv?: number; // tokenVersion for revocation on credential change/deactivation
   exp: number; // Unix timestamp in ms
 }
 
@@ -136,12 +136,20 @@ export async function verifySession(token: string | null | undefined): Promise<S
     const payloadStr = decoder.decode(payloadBytes);
     const payload: SessionPayload = JSON.parse(payloadStr);
 
-    if (Date.now() > payload.exp) {
-      return null; // Expired
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub ||
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      Date.now() > payload.exp
+    ) {
+      return null; // Missing, malformed, or expired
     }
 
     return payload;
-  } catch (err) {
+  } catch {
     return null;
   }
 }
@@ -153,18 +161,55 @@ export async function getCurrentSuperAdminSession(): Promise<SessionPayload | nu
   const { cookies } = await import('next/headers');
   const token = cookies().get(SUPER_ADMIN_COOKIE)?.value;
   const session = await verifySession(token);
-  if (session && session.isSuperAdmin) {
-    return session;
+  if (!session || !session.isSuperAdmin) {
+    return null;
   }
-  return null;
+  try {
+    const { prisma } = await import('@homeseva/db');
+    const admin = await prisma.superAdminCredentials.findUnique({
+      where: { id: 'primary' },
+      select: { username: true, tokenVersion: true },
+    });
+    if (!admin) return null;
+    if ((session.tv ?? 0) !== (admin.tokenVersion ?? 0)) return null;
+    if (session.sub.toLowerCase() !== admin.username.toLowerCase()) return null;
+  } catch (err) {
+    console.error('[authSession] Super Admin DB revocation check failed:', err);
+    return null;
+  }
+  return session;
 }
 
 export async function getCurrentStaffSession(): Promise<SessionPayload | null> {
   const { cookies } = await import('next/headers');
   const token = cookies().get(USER_SESSION_COOKIE)?.value;
   const session = await verifySession(token);
-  if (session && !session.isSuperAdmin) {
-    return session;
+  if (!session || session.isSuperAdmin) {
+    return null;
   }
-  return null;
+  try {
+    const { prisma } = await import('@homeseva/db');
+    const memberId = session.memberId || session.sub;
+    const member = await prisma.roleMember.findUnique({
+      where: { id: memberId },
+      select: {
+        id: true,
+        isActive: true,
+        tokenVersion: true,
+        roleId: true,
+        subcompanySlug: true,
+        business: { select: { isActive: true } },
+      },
+    });
+    if (!member || !member.isActive || !member.business?.isActive) return null;
+    if ((session.tv ?? 0) !== (member.tokenVersion ?? 0)) return null;
+    return {
+      ...session,
+      role: member.roleId,
+      subcompanySlug: member.subcompanySlug || session.subcompanySlug || 'SHARED',
+    };
+  } catch (err) {
+    console.error('[authSession] Staff DB revocation check failed:', err);
+    return null;
+  }
 }

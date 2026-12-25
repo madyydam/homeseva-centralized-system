@@ -197,7 +197,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     setShowRecordEntry(true);
   };
 
-  const handleSubmitEntry = (e: React.FormEvent) => {
+  const handleSubmitEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanAmount = Math.round((Number(entryAmount) || 0) * 100) / 100;
     if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
@@ -212,7 +212,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
 
     const isoDate = entryDate ? `${entryDate}T06:30:00.000Z` : new Date().toISOString();
 
-    recordPayment({
+    const res = await recordPayment({
       booking_id: selectedInv ? selectedInv.booking_id : '',
       booking_number: selectedInv
         ? (selectedInv.booking_number && selectedInv.booking_number !== 'DIRECT'
@@ -238,6 +238,11 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
       received_by: role === 'owner' ? 'Owner' : 'Accounts / Counter',
       direction: entryDirection,
     });
+
+    if (!res.ok) {
+      setEntryError(res.error || 'Failed to save voucher to database.');
+      return;
+    }
 
     setShowRecordEntry(false);
     notify(

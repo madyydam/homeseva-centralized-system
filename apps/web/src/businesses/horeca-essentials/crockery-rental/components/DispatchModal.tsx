@@ -24,14 +24,14 @@ interface DispatchModalProps {
 export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }) => {
   const { dispatchBooking, items: masterItems, role, profile } = useInventory();
 
-  // Quantities state per item
+  // Quantities state keyed by booking line item.id (so duplicate catalog items never collide — B57)
   const [counts, setCounts] = useState<Record<string, { stacks: number; loose: number; total: number }>>(() => {
     const initial: Record<string, { stacks: number; loose: number; total: number }> = {};
     booking.items.forEach((item) => {
       const pack = item.pack_size || 25;
       const stacks = Math.floor(item.quantity / pack);
       const loose = item.quantity % pack;
-      initial[item.item_id] = {
+      initial[item.id] = {
         stacks,
         loose,
         total: item.quantity,
@@ -41,9 +41,10 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
   });
 
   const [driverName, setDriverName] = useState('Manoj (Godown Incharge)');
-  const [vehicleDetails, setVehicleDetails] = useState('Tata Ace (HR 26 CB 4120)');
-  const [photoAdded, setPhotoAdded] = useState(false);
+  const [vehicleDetails, setVehicleDetails] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string>('');
 
   // HTML5 Canvas for Signature
@@ -65,18 +66,21 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
   }, []);
 
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    setIsDrawing(true);
-    setHasSignature(true);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     canvasRectRef.current = rect;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
     const clientX = 'touches' in e ? (e.touches[0] ? e.touches[0].clientX : 0) : e.clientX;
     const clientY = 'touches' in e ? (e.touches[0] ? e.touches[0].clientY : 0) : e.clientY;
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const x = (clientX - rect.left) * scaleX;
+    const y = (clientY - rect.top) * scaleY;
+    setIsDrawing(true);
+    setHasSignature(true);
     ctx.beginPath();
     ctx.moveTo(x, y);
   };
@@ -88,10 +92,13 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rect = canvasRectRef.current || canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
     const clientX = 'touches' in e ? (e.touches[0] ? e.touches[0].clientX : 0) : e.clientX;
     const clientY = 'touches' in e ? (e.touches[0] ? e.touches[0].clientY : 0) : e.clientY;
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const x = (clientX - rect.left) * scaleX;
+    const y = (clientY - rect.top) * scaleY;
     ctx.lineTo(x, y);
     ctx.stroke();
   };
@@ -113,27 +120,40 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
     }
   };
 
-  const updateItemCount = (itemId: string, packSize: number, newTotal: number) => {
-    const validTotal = Math.max(0, newTotal);
-    const stacks = Math.floor(validTotal / packSize);
-    const loose = validTotal % packSize;
+  const updateItemCount = (lineId: string, packSize: number, newTotal: number) => {
+    const validTotal = Math.max(0, Math.floor(Number(newTotal) || 0));
+    const safePack = Math.max(1, packSize || 1);
+    const stacks = Math.floor(validTotal / safePack);
+    const loose = validTotal % safePack;
     setCounts((prev) => ({
       ...prev,
-      [itemId]: { stacks, loose, total: validTotal },
+      [lineId]: { stacks, loose, total: validTotal },
     }));
   };
 
-  const handleConfirmDispatch = () => {
-    const signature = canvasRef.current?.toDataURL() || '';
+  const handleConfirmDispatch = async () => {
+    if (submitting) return;
+    setSubmitError(null);
+    const signature = hasSignature ? (canvasRef.current?.toDataURL() || '') : '';
     setSignatureDataUrl(signature);
 
     const dispatches = booking.items.map((bi) => ({
+      bookingItemId: bi.id,
       itemId: bi.item_id,
-      quantity: counts[bi.item_id]?.total ?? bi.quantity,
+      quantity: counts[bi.id]?.total ?? bi.quantity,
     }));
 
-    dispatchBooking(booking.id, dispatches, vehicleDetails, signature, driverName);
-    setConfirmed(true);
+    setSubmitting(true);
+    try {
+      const res = await dispatchBooking(booking.id, dispatches, vehicleDetails, signature, driverName);
+      if (!res.ok) {
+        setSubmitError(res.error || 'Dispatch failed. Please check stock availability.');
+        return;
+      }
+      setConfirmed(true);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handlePrint = () => {
@@ -141,7 +161,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
   };
 
   const totalLoadedPieces = booking.items.reduce(
-    (sum, i) => sum + (counts[i.item_id]?.total ?? i.quantity),
+    (sum, i) => sum + (counts[i.id]?.total ?? i.quantity),
     0
   );
 
@@ -285,7 +305,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                     </thead>
                     <tbody className="divide-y divide-slate-200 font-medium">
                       {booking.items.map((i, idx) => {
-                        const cnt = counts[i.item_id] || { stacks: 0, loose: 0, total: i.quantity };
+                        const cnt = counts[i.id] || { stacks: 0, loose: 0, total: i.quantity };
                         return (
                           <tr key={i.id} className="hover:bg-slate-50/50">
                             <td className="py-2.5 px-3 text-center text-slate-500 border-r border-slate-200">
@@ -396,7 +416,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                   const isCustomItem = Boolean(item.is_custom || item.item_id?.startsWith('custom-'));
                   const inGodown = master?.in_godown || 0;
                   const packSize = item.pack_size || 25;
-                  const current = counts[item.item_id] || { stacks: 0, loose: 0, total: item.quantity };
+                  const current = counts[item.id] || { stacks: 0, loose: 0, total: item.quantity };
                   const isMatching = current.total === item.quantity;
                   const isExceeding = current.total > item.quantity;
 
@@ -458,7 +478,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                               value={current.stacks}
                               onChange={(e) => {
                                 const st = parseInt(e.target.value) || 0;
-                                updateItemCount(item.item_id, packSize, st * packSize + current.loose);
+                                updateItemCount(item.id, packSize, st * packSize + current.loose);
                               }}
                               className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs font-bold"
                             />
@@ -474,7 +494,7 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                               value={current.loose}
                               onChange={(e) => {
                                 const ls = parseInt(e.target.value) || 0;
-                                updateItemCount(item.item_id, packSize, current.stacks * packSize + ls);
+                                updateItemCount(item.id, packSize, current.stacks * packSize + ls);
                               }}
                               className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs font-bold"
                             />
@@ -484,28 +504,28 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
                         <div className="flex items-center justify-end gap-1.5 pt-3 sm:pt-0">
                           <button
                             type="button"
-                            onClick={() => updateItemCount(item.item_id, packSize, current.total - 1)}
+                            onClick={() => updateItemCount(item.id, packSize, current.total - 1)}
                             className="h-9 w-9 rounded-md border border-border bg-muted/40 font-bold hover:bg-muted active:scale-95"
                           >
                             -1
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateItemCount(item.item_id, packSize, current.total + 1)}
+                            onClick={() => updateItemCount(item.id, packSize, current.total + 1)}
                             className="h-9 w-9 rounded-md border border-border bg-muted/40 font-bold hover:bg-muted active:scale-95"
                           >
                             +1
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateItemCount(item.item_id, packSize, current.total + 5)}
+                            onClick={() => updateItemCount(item.id, packSize, current.total + 5)}
                             className="h-9 px-2.5 rounded-md border border-border bg-muted/40 font-bold text-xs hover:bg-muted active:scale-95"
                           >
                             +5
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateItemCount(item.item_id, packSize, current.total + packSize)}
+                            onClick={() => updateItemCount(item.id, packSize, current.total + packSize)}
                             className="h-9 px-3 rounded-md bg-primary/10 text-primary font-bold text-xs hover:bg-primary/20 active:scale-95"
                             title={`Add 1 full stack of ${packSize}`}
                           >
@@ -545,29 +565,12 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
               </div>
             </div>
 
-            {/* Photo Loading Attachment */}
-            <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center">
-              {photoAdded ? (
-                <div className="flex items-center justify-between text-xs text-emerald-600 bg-emerald-500/10 p-2.5 rounded-lg">
-                  <span className="font-semibold">✓ 2 Crate Loading Photos Attached to Challan</span>
-                  <button
-                    onClick={() => setPhotoAdded(false)}
-                    className="text-xs text-muted-foreground hover:underline"
-                  >
-                    Remove
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setPhotoAdded(true)}
-                  className="inline-flex items-center gap-2 text-xs font-semibold text-muted-foreground hover:text-foreground"
-                >
-                  <Camera className="h-4 w-4" />
-                  <span>Attach Loaded Crates Photo Evidence (Godown Proof)</span>
-                </button>
-              )}
-            </div>
+            {/* Photo upload not yet connected to object storage (removed mock toggle — B59) */}
+            {submitError && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-semibold text-rose-700">
+                {submitError}
+              </div>
+            )}
 
             {/* Customer Digital Signature Pad */}
             <div className="space-y-1.5">
@@ -615,11 +618,12 @@ export const DispatchModal: React.FC<DispatchModalProps> = ({ booking, onClose }
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={handleConfirmDispatch}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 active:scale-95"
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 active:scale-95"
               >
                 <Truck className="h-4 w-4" />
-                <span>Confirm Dispatch & Generate Official Challan</span>
+                <span>{submitting ? 'Confirming...' : 'Confirm Dispatch & Generate Official Challan'}</span>
               </button>
             </div>
           </div>

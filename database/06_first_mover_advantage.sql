@@ -21,8 +21,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -53,6 +51,7 @@ CREATE TABLE IF NOT EXISTS public.fma_apps (
 
 CREATE TABLE IF NOT EXISTS public.fma_subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000006' REFERENCES public.businesses(id) ON DELETE CASCADE,
   app_id UUID NOT NULL REFERENCES public.fma_apps(id) ON DELETE CASCADE,
   customer_name TEXT NOT NULL,
   customer_email TEXT NOT NULL,

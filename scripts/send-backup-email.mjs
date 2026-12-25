@@ -43,32 +43,57 @@ if (!user || !pass) {
   process.exit(1);
 }
 
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const transporter = nodemailer.createTransport({
   host,
   port,
   secure,
   auth: { user, pass },
-  tls: { rejectUnauthorized: false },
+  tls: { rejectUnauthorized: true },
 });
 
-// Parse CLI flags or use defaults
+// Parse CLI flags (required metadata has no demo fallbacks)
 const args = process.argv.slice(2);
-function getArg(flag, fallback) {
+function getArg(flag, fallback = '') {
   const idx = args.indexOf(flag);
   return idx !== -1 && args[idx + 1] ? args[idx + 1] : fallback;
 }
 
-const defaultRecipients = 'rohan.taware@homeseva.co.in, madhurdhadve7@gmail.com';
+const defaultRecipients = process.env.BACKUP_NOTIFY_EMAIL || 'rohan.taware@homeseva.co.in, madhurdhadve7@gmail.com';
 const targetEmail = getArg('--to', defaultRecipients);
 const recipientsList = targetEmail
   .split(',')
   .map((e) => e.trim())
   .filter(Boolean);
 
-const fileName = getArg('--file', 'homeseva_weekly_demo.dump');
-const fileSize = getArg('--size', '3.4 MB');
-const checksum = getArg('--checksum', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
-const dateStr = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'medium' });
+if (recipientsList.length === 0) {
+  console.error('❌ Error: At least one recipient email is required (--to)');
+  process.exit(1);
+}
+
+const fileName = getArg('--file');
+const fileSize = getArg('--size');
+const checksum = getArg('--checksum');
+const dbName = process.env.POSTGRES_DB || 'homeseva_db';
+
+if (!fileName || !fileSize || !checksum) {
+  console.error('❌ Error: Required flags missing. Usage: --file <name> --size <size> --checksum <sha256>');
+  process.exit(1);
+}
+
+const safeFileName = escapeHtml(fileName);
+const safeFileSize = escapeHtml(fileSize);
+const safeChecksum = escapeHtml(checksum.substring(0, 64));
+const safeDbName = escapeHtml(dbName);
+const dateStr = escapeHtml(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'medium' }));
 
 const emailHtml = `
 <!DOCTYPE html>
@@ -129,19 +154,19 @@ const emailHtml = `
                 </tr>
                 <tr>
                   <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #94a3b8; font-size: 13px; width: 40%;">Database Name</td>
-                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #f1f5f9; font-size: 13px; font-weight: 600;">homeseva_db (PostgreSQL 16)</td>
+                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #f1f5f9; font-size: 13px; font-weight: 600;">${safeDbName} (PostgreSQL 16)</td>
                 </tr>
                 <tr>
                   <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #94a3b8; font-size: 13px;">Archive File</td>
-                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #38bdf8; font-size: 13px; font-family: monospace; font-weight: 600;">${fileName}</td>
+                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #38bdf8; font-size: 13px; font-family: monospace; font-weight: 600;">${safeFileName}</td>
                 </tr>
                 <tr>
                   <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #94a3b8; font-size: 13px;">Compressed Size</td>
-                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #10b981; font-size: 13px; font-weight: 700;">${fileSize}</td>
+                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #10b981; font-size: 13px; font-weight: 700;">${safeFileSize}</td>
                 </tr>
                 <tr>
                   <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #94a3b8; font-size: 13px;">SHA-256 Checksum</td>
-                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #e2e8f0; font-size: 11px; font-family: monospace; word-break: break-all;">${checksum.substring(0, 32)}...</td>
+                  <td style="padding: 14px 20px; border-bottom: 1px solid #283548; color: #e2e8f0; font-size: 11px; font-family: monospace; word-break: break-all;">${safeChecksum}</td>
                 </tr>
                 <tr>
                   <td style="padding: 14px 20px; color: #94a3b8; font-size: 13px;">Disk Retention</td>

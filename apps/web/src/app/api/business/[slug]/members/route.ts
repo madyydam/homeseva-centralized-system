@@ -1,38 +1,84 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma, resolveBusinessId } from '@homeseva/db';
+import { prisma, resolveBusiness } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import { serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Read-only tenant-scoped staff members directory for Owner/Manager views.
- * Never returns passwords or PINs; middleware enforces slug matching with session.
+ * Never returns passwords or PINs; enforces strict tenant & vertical isolation (B44).
  */
 export async function GET(
   _req: NextRequest,
   { params }: { params: { slug: string } }
 ) {
   try {
-    const requestedBizId = await resolveBusinessId(params.slug);
+    let requestedSlug = params.slug;
+    try {
+      requestedSlug = decodeURIComponent(requestedSlug).toLowerCase().trim();
+    } catch {
+      requestedSlug = requestedSlug.toLowerCase().trim();
+    }
+
+    const biz = await resolveBusiness(requestedSlug);
+    if (!biz) {
+      return NextResponse.json({ success: false, error: 'Business not found.' }, { status: 404 });
+    }
+
     const saSession = await getCurrentSuperAdminSession();
     const staffSession = await getCurrentStaffSession();
-
     const isAllowedSa = Boolean(saSession?.isSuperAdmin);
-    const staffBizId = staffSession ? await resolveBusinessId(staffSession.businessSlug) : null;
-    const isAllowedStaff = Boolean(staffBizId && staffBizId === requestedBizId);
 
-    if (!isAllowedSa && !isAllowedStaff) {
+    if (!isAllowedSa && !staffSession) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized: Tenant access required.' },
         { status: 401 }
       );
     }
 
-    const businessId = requestedBizId;
+    if (!isAllowedSa && staffSession) {
+      const staffBiz = await resolveBusiness(staffSession.businessSlug);
+      if (!staffBiz || staffBiz.id !== biz.id) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Cross-tenant access denied.' },
+          { status: 403 }
+        );
+      }
+      if (biz.slug === 'horeca-essentials') {
+        if (requestedSlug === 'crockery-rental' && staffSession.subcompanySlug !== 'crockery-rental') {
+          return NextResponse.json({ success: false, error: 'Forbidden: Cross-vertical access denied.' }, { status: 403 });
+        }
+        if (requestedSlug === 'essentials-sales' && staffSession.subcompanySlug !== 'essentials-sales') {
+          return NextResponse.json({ success: false, error: 'Forbidden: Cross-vertical access denied.' }, { status: 403 });
+        }
+      }
+    }
+
+    const roleLower = (staffSession?.role || '').toLowerCase();
+    const isManager =
+      isAllowedSa ||
+      roleLower.includes('own') ||
+      roleLower.includes('manag') ||
+      roleLower.includes('exec') ||
+      roleLower.includes('partner');
+    if (!isManager) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Only Owner or Manager can list staff members.' },
+        { status: 403 }
+      );
+    }
+
+    const subcompanyFilter =
+      biz.slug === 'horeca-essentials' && (requestedSlug === 'crockery-rental' || requestedSlug === 'essentials-sales')
+        ? { subcompanySlug: requestedSlug }
+        : {};
+
     const members = await prisma.roleMember.findMany({
       where: {
-        businessId,
+        businessId: biz.id,
         isActive: true,
+        ...subcompanyFilter,
         NOT: {
           email: { startsWith: 'test.staff.' },
         },
@@ -62,8 +108,7 @@ export async function GET(
     }));
 
     return NextResponse.json({ success: true, members: sanitized });
-  } catch (err: any) {
-    console.error('Error fetching tenant members:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'business/[slug]/members GET', 'Failed to fetch tenant members.');
   }
 }

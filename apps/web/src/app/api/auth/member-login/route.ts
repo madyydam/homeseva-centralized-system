@@ -3,24 +3,69 @@ import { cookies } from 'next/headers';
 import { prisma } from '@homeseva/db';
 import { signSession, USER_SESSION_COOKIE, ONE_MONTH_SESSION_SECONDS } from '@/lib/authSession';
 import { verifyCredential, hashCredential } from '@/lib/crypto';
+import {
+  asNonEmptyString,
+  asString,
+  checkRateLimit,
+  computeLockoutUpdate,
+  getClientIp,
+  isHttpsRequest,
+  resetRateLimit,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
+async function recordMemberFailure(memberId: string) {
+  await prisma.$transaction(async (tx) => {
+    const fresh = await tx.roleMember.findUnique({
+      where: { id: memberId },
+      select: { failedAttempts: true, lockedUntil: true },
+    });
+    const lockState = computeLockoutUpdate(fresh?.failedAttempts, fresh?.lockedUntil);
+    if (lockState.expiredPriorLock) {
+      await tx.roleMember.update({
+        where: { id: memberId },
+        data: { failedAttempts: 1, lockedUntil: null },
+      });
+    } else {
+      const inc = await tx.roleMember.update({
+        where: { id: memberId },
+        data: { failedAttempts: { increment: 1 } },
+        select: { failedAttempts: true },
+      });
+      if (inc.failedAttempts >= 5) {
+        await tx.roleMember.update({
+          where: { id: memberId },
+          data: { lockedUntil: new Date(Date.now() + 60 * 1000) },
+        });
+      }
+    }
+  });
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { businessSlug, roleId, email, password, pin } = body;
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`member_login:${ip}`, 15, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many login attempts. Please retry in ${rl.retryAfterSeconds} second(s).` },
+        { status: 429 }
+      );
+    }
 
-    const rawSlug = (businessSlug || '').trim();
+    const body = await req.json().catch(() => ({}));
+    const rawSlug = asNonEmptyString(body?.businessSlug).toLowerCase();
     const slug = (rawSlug === 'crockery-rental' || rawSlug === 'essentials-sales')
       ? 'horeca-essentials'
-      : (rawSlug === 'printbooth'
+      : ((rawSlug === 'printbooth' || rawSlug === '7')
         ? 'adjs'
-        : (rawSlug === 'gentle' ? 'gentle-hair-wigs' : rawSlug));
-    const rId = (roleId || '').trim();
-    const em = (email || '').trim().toLowerCase();
-    const pw = (password || '').trim();
-    const p = (pin || '').trim();
+        : ((rawSlug === 'gentle' || rawSlug === '3') ? 'gentle-hair-wigs' : rawSlug));
+    const rId = asNonEmptyString(body?.roleId);
+    const em = asNonEmptyString(body?.email).toLowerCase();
+    const pw = asString(body?.password);
+    const p = asNonEmptyString(body?.pin);
 
     if (!slug) {
       return NextResponse.json({ success: false, error: 'Business workspace identifier is required.' }, { status: 400 });
@@ -42,13 +87,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (!business || !business.isActive) {
-      return NextResponse.json({
-        success: false,
-        error: `Business workspace "${slug}" is not active or does not exist.`,
-      }, { status: 404 });
+      return NextResponse.json({ success: false, error: 'Invalid credentials.' }, { status: 401 });
     }
 
-    // 2. Query member strictly by businessId, roleId, and email
+    // 2. Query member strictly by businessId, roleId, and email (uniform 401 to prevent enumeration — B29)
     const targetMember = await prisma.roleMember.findFirst({
       where: {
         businessId: business.id,
@@ -59,109 +101,35 @@ export async function POST(req: NextRequest) {
     });
 
     if (!targetMember) {
-      // Check if this email is assigned to any other role in this business workspace
-      const otherRolesInBusiness = await prisma.roleMember.findMany({
-        where: {
-          businessId: business.id,
-          email: em,
-          isActive: true,
-        },
-        select: { roleId: true },
-      });
+      return NextResponse.json({ success: false, error: 'Invalid credentials.' }, { status: 401 });
+    }
 
-      if (otherRolesInBusiness.length > 0) {
-        const assignedRoleNames = otherRolesInBusiness.map((r) => `"${r.roleId}"`).join(', ');
-        return NextResponse.json({
-          success: false,
-          error: `Access Denied: You are not authorized for role "${rId}". Your assigned role(s) in this business: ${assignedRoleNames}.`,
-          wrongRole: true,
-          assignedRoles: otherRolesInBusiness.map((r) => r.roleId),
-        }, { status: 403 });
-      }
-
+    // 3. Check lockout status
+    if (targetMember.lockedUntil && new Date(targetMember.lockedUntil).getTime() > Date.now()) {
+      const remainingSeconds = Math.max(1, Math.ceil((new Date(targetMember.lockedUntil).getTime() - Date.now()) / 1000));
+      const timeMsg = remainingSeconds >= 60
+        ? `${Math.ceil(remainingSeconds / 60)} minute(s)`
+        : `${remainingSeconds} second(s)`;
       return NextResponse.json({
         success: false,
-        error: `No member account found with email "${em}" in this business workspace. Please contact your Super Administrator to allocate access.`,
-      }, { status: 401 });
+        error: `Account locked after 5 failed attempts. Please retry in ${timeMsg}.`,
+      }, { status: 403 });
     }
 
-    // Check lockout status (5 failed attempts = 1 minute lock)
-    if (targetMember.lockedUntil) {
-      const lockExpiry = new Date(targetMember.lockedUntil).getTime();
-      const now = Date.now();
-      if (lockExpiry > now) {
-        const remainingSeconds = Math.max(1, Math.ceil((lockExpiry - now) / 1000));
-        const timeMsg = remainingSeconds >= 60
-          ? `${Math.ceil(remainingSeconds / 60)} minute(s)`
-          : `${remainingSeconds} second(s)`;
-        return NextResponse.json({
-          success: false,
-          error: `Account locked after 5 failed attempts. Please retry in ${timeMsg}.`,
-        }, { status: 403 });
-      }
-    }
-
-    // 4. Validate password (Bcrypt cryptographic verification with zero-downtime auto-upgrade)
+    // 4. Verify password first (uniform failure message — never leak which factor failed — B29)
     const passCheck = await verifyCredential(pw, targetMember.password);
-
-    // 5. Validate PIN (Mandatory if configured on the account; cannot be bypassed with empty string)
     const isPinRequired = !!(targetMember.pin && targetMember.pin.trim());
-    let pinCheck = { isValid: true, needsRehash: false };
-    if (isPinRequired) {
-      if (!p) {
-        const newAttempts = (targetMember.failedAttempts || 0) + 1;
-        const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-        if (newAttempts >= 5) {
-          updatePayload.lockedUntil = new Date(Date.now() + 1 * 60 * 1000);
-        }
-        await prisma.roleMember.update({
-          where: { id: targetMember.id },
-          data: updatePayload,
-        });
+    const pinCheck = isPinRequired && p
+      ? await verifyCredential(p, targetMember.pin)
+      : { isValid: !isPinRequired, needsRehash: false };
 
-        const remaining = 5 - newAttempts;
-        const warningMsg = remaining > 0 && remaining <= 3
-          ? ` (${remaining} attempt(s) remaining before 1-minute lock)`
-          : '';
-
-        return NextResponse.json({
-          success: false,
-          error: `Security PIN is required for your account.${warningMsg}`,
-        }, { status: 401 });
-      }
-      pinCheck = await verifyCredential(p, targetMember.pin);
+    if (!passCheck.isValid || !pinCheck.isValid) {
+      await recordMemberFailure(targetMember.id);
+      return NextResponse.json({ success: false, error: 'Invalid credentials.' }, { status: 401 });
     }
 
-    const isPassCorrect = passCheck.isValid;
-    const isPinCorrect = !isPinRequired || pinCheck.isValid;
-
-    if (!isPassCorrect || !isPinCorrect) {
-      const newAttempts = (targetMember.failedAttempts || 0) + 1;
-      const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-      if (newAttempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 1 * 60 * 1000);
-      }
-      await prisma.roleMember.update({
-        where: { id: targetMember.id },
-        data: updatePayload,
-      });
-
-      const remaining = 5 - newAttempts;
-      const errMsg = !isPassCorrect
-        ? 'Authentication failed. Password does not match.'
-        : 'Authentication failed. Security PIN does not match.';
-
-      const warningMsg = remaining > 0 && remaining <= 3
-        ? ` (${remaining} attempt(s) remaining before 1-minute lock)`
-        : '';
-
-      return NextResponse.json({
-        success: false,
-        error: `${errMsg}${warningMsg}`,
-      }, { status: 401 });
-    }
-
-    // Success! Reset failed attempts and auto-upgrade legacy plaintext to secure Bcrypt hashes
+    // Success! Reset failed attempts and auto-upgrade legacy plaintext hashes
+    resetRateLimit(`member_login:${ip}`);
     const resetPayload: Record<string, any> = { failedAttempts: 0, lockedUntil: null };
     if (passCheck.needsRehash) {
       resetPayload.password = await hashCredential(pw);
@@ -174,7 +142,6 @@ export async function POST(req: NextRequest) {
       data: resetPayload,
     });
 
-    // 6. Sign session (30 days / 1 month lifetime - prevents staff login frustration)
     const LIFETIME_SECONDS = ONE_MONTH_SESSION_SECONDS;
     const token = await signSession({
       sub: targetMember.id,
@@ -186,9 +153,10 @@ export async function POST(req: NextRequest) {
       memberId: targetMember.id,
       memberName: targetMember.name,
       email: targetMember.email,
+      tv: targetMember.tokenVersion ?? 0,
     }, LIFETIME_SECONDS);
 
-    const isHttps = req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';
+    const isHttps = isHttpsRequest(req);
     const cookieOptions = {
       httpOnly: true,
       secure: isHttps,
@@ -199,7 +167,6 @@ export async function POST(req: NextRequest) {
 
     cookies().set(USER_SESSION_COOKIE, token, cookieOptions);
 
-    // Audit log (best effort)
     try {
       await prisma.auditLog.create({
         data: {
@@ -209,7 +176,7 @@ export async function POST(req: NextRequest) {
           action: 'member.login',
           entityType: 'role_member',
           entityId: targetMember.id,
-          ipAddress: req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || '127.0.0.1',
+          ipAddress: ip,
           userAgent: req.headers.get('user-agent') || 'Browser',
         },
       });
@@ -223,6 +190,7 @@ export async function POST(req: NextRequest) {
       memberId: targetMember.id,
       memberName: targetMember.name,
       email: targetMember.email,
+      memberCreatedAt: targetMember.createdAt.toISOString(),
     });
 
     response.cookies.set(USER_SESSION_COOKIE, token, cookieOptions);
@@ -234,8 +202,7 @@ export async function POST(req: NextRequest) {
       maxAge: LIFETIME_SECONDS,
     });
     return response;
-  } catch (err: any) {
-    console.error('Member login error:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'auth/member-login', 'Authentication failed due to a server error.');
   }
 }

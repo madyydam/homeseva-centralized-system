@@ -173,6 +173,13 @@ export const formatDateToDMY = (dateStr?: string | null): string => {
   return trimmed;
 };
 
+const isValidCalendarDate = (year: number, month: number, day: number): boolean => {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+};
+
 export const normalizeDateToYMD = (dateStr?: string | null): string => {
   if (!dateStr) return '';
   const trimmed = String(dateStr).trim();
@@ -180,48 +187,52 @@ export const normalizeDateToYMD = (dateStr?: string | null): string => {
 
   const serialParts = excelSerialToDateParts(trimmed);
   if (serialParts) {
-    return `${serialParts.year}-${serialParts.month}-${serialParts.day}`;
+    const y = Number(serialParts.year);
+    const m = Number(serialParts.month);
+    const d = Number(serialParts.day);
+    return isValidCalendarDate(y, m, d) ? `${serialParts.year}-${serialParts.month}-${serialParts.day}` : '';
   }
 
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const year = Number(trimmed.slice(0, 4));
-    if (year >= 1900 && year <= 2100) {
+    const [yStr, mStr, dStr] = trimmed.split('-');
+    if (isValidCalendarDate(Number(yStr), Number(mStr), Number(dStr))) {
       return trimmed;
     }
+    return '';
   }
 
   // Handle DD/MM/YYYY or DD-MM-YYYY
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}$/.test(trimmed)) {
     const parts = trimmed.split(/[\/\-]/);
-    const day = parts[0]!.padStart(2, '0');
-    const month = parts[1]!.padStart(2, '0');
-    const year = parts[2]!;
-    const yearNum = Number(year);
-    if (yearNum >= 1900 && yearNum <= 2100) {
-      return `${year}-${month}-${day}`;
+    const dayNum = Number(parts[0]);
+    const monthNum = Number(parts[1]);
+    const yearNum = Number(parts[2]);
+    if (isValidCalendarDate(yearNum, monthNum, dayNum)) {
+      return `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
     }
+    return '';
   }
 
   // Handle YYYY/MM/DD or YYYY-MM-DD
   if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(trimmed)) {
     const parts = trimmed.split(/[\/\-]/);
-    const year = parts[0]!;
-    const yearNum = Number(year);
-    if (yearNum >= 1900 && yearNum <= 2100) {
-      const month = parts[1]!.padStart(2, '0');
-      const day = parts[2]!.slice(0, 2).padStart(2, '0');
-      return `${year}-${month}-${day}`;
+    const yearNum = Number(parts[0]);
+    const monthNum = Number(parts[1]);
+    const dayNum = Number(parts[2]!.slice(0, 2));
+    if (isValidCalendarDate(yearNum, monthNum, dayNum)) {
+      return `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
     }
+    return '';
   }
 
   if (!/^\d+(\.\d+)?$/.test(trimmed)) {
     try {
       const d = new Date(trimmed);
       const yearNum = d.getFullYear();
-      if (!isNaN(d.getTime()) && yearNum >= 1900 && yearNum <= 2100) {
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${yearNum}-${month}-${day}`;
+      const monthNum = d.getMonth() + 1;
+      const dayNum = d.getDate();
+      if (!isNaN(d.getTime()) && isValidCalendarDate(yearNum, monthNum, dayNum)) {
+        return `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
       }
     } catch {
       // Fallback

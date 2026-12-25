@@ -78,15 +78,39 @@ export function ImportExcelModal({
       return;
     }
 
-    // Determine if first row is header
+    // Determine if first row is header & build dynamic column index map (B70)
     let startIndex = 0;
-    const firstRowStr = (rawRows[0] || []).join(' ').toLowerCase();
-    if (
+    const headerRow = (rawRows[0] || []).map((c) => String(c || '').trim().toLowerCase());
+    const firstRowStr = headerRow.join(' ');
+    const looksLikeHeader =
       firstRowStr.includes('name') ||
       firstRowStr.includes('phone') ||
       firstRowStr.includes('merchant') ||
-      firstRowStr.includes('mobile')
-    ) {
+      firstRowStr.includes('mobile');
+
+    const findCol = (keywords: string[], fallbackIdx: number): number => {
+      if (!looksLikeHeader) return fallbackIdx;
+      const idx = headerRow.findIndex((h) => keywords.some((kw) => h.includes(kw)));
+      return idx !== -1 ? idx : fallbackIdx;
+    };
+
+    const nameCol = findCol(['merchant', 'client name', 'name'], 0);
+    const phoneCol = findCol(['phone', 'mobile', 'contact'], 1);
+    const shopCol = findCol(['shop', 'business', 'store'], 2);
+    const catCol = findCol(['category', 'location type'], 3);
+    const statusCol = findCol(['status'], 4);
+    const dateCol = findCol(['date'], 5);
+    const callsCol = findCol(['call'], 6);
+    const note1Col = findCol(['note 1', 'note1'], 7);
+    const note2Col = findCol(['note 2', 'note2'], 8);
+    const note3Col = findCol(['note 3', 'note3'], 9);
+    const note4Col = findCol(['note 4', 'note4'], 10);
+    const note5Col = findCol(['note 5', 'note5'], 11);
+    const modelCol = findCol(['model', 'kiosk'], 12);
+    const unitsCol = findCol(['unit', 'qty'], 13);
+    const cityCol = findCol(['install', 'city'], 14);
+
+    if (looksLikeHeader) {
       startIndex = 1;
     }
 
@@ -94,21 +118,26 @@ export function ImportExcelModal({
       const row = rawRows[i];
       if (!row || row.length === 0) continue;
 
-      const name = String(row[0] || '').trim() || "Don't know";
-      const rawPhone = String(row[1] || '').trim();
-      const shopName = String(row[2] || '').trim() || undefined;
-      const category = String(row[3] || '').trim() || 'Stationery & Xerox';
-      const rawStatus = String(row[4] || '').trim() || 'Interested';
-      const rawDate = String(row[5] || '').trim();
-      const calls = Math.max(0, Math.min(5, Number(row[6]) || 1));
-      const note1 = String(row[7] || '').trim();
-      const note2 = String(row[8] || '').trim();
-      const note3 = String(row[9] || '').trim();
-      const note4 = String(row[10] || '').trim();
-      const note5 = String(row[11] || '').trim();
-      const kioskModel = String(row[12] || '').trim() || undefined;
-      const unitsOrdered = row[13] ? Number(row[13]) || undefined : undefined;
-      const installationCity = String(row[14] || '').trim() || undefined;
+      const name = String(row[nameCol] || '').trim() || "Don't know";
+      const rawPhone = String(row[phoneCol] || '').trim();
+      const shopName = String(row[shopCol] || '').trim() || undefined;
+      const category = String(row[catCol] || '').trim() || 'Stationery & Xerox';
+      const rawStatus = String(row[statusCol] || '').trim();
+      const rawDate = String(row[dateCol] || '').trim();
+      const rawCallsCell = row[callsCol];
+      const parsedCalls =
+        rawCallsCell === '' || rawCallsCell === null || rawCallsCell === undefined
+          ? 0
+          : Number(rawCallsCell);
+      const calls = Number.isFinite(parsedCalls) ? Math.max(0, Math.min(5, Math.round(parsedCalls))) : 0;
+      const note1 = String(row[note1Col] || '').trim();
+      const note2 = String(row[note2Col] || '').trim();
+      const note3 = String(row[note3Col] || '').trim();
+      const note4 = String(row[note4Col] || '').trim();
+      const note5 = String(row[note5Col] || '').trim();
+      const kioskModel = String(row[modelCol] || '').trim() || undefined;
+      const unitsOrdered = row[unitsCol] !== undefined && row[unitsCol] !== '' && Number.isFinite(Number(row[unitsCol])) ? Number(row[unitsCol]) : undefined;
+      const installationCity = String(row[cityCol] || '').trim() || undefined;
 
       const date = rawDate
         ? normalizeDateToYMD(rawDate) || `${defaultYear}-${defaultMonth}-01`
@@ -116,7 +145,9 @@ export function ImportExcelModal({
 
       const sNorm = rawStatus.toLowerCase();
       const validStatus: PrintboothLeadStatusType =
-        sNorm.includes('convert') || sNorm.includes('sold')
+        !sNorm || sNorm.includes('not select')
+          ? 'Not Selected'
+          : sNorm.includes('convert') || sNorm.includes('sold')
           ? 'Converted'
           : sNorm.includes('follow')
           ? 'Follow-up'
@@ -214,18 +245,26 @@ export function ImportExcelModal({
     }
   };
 
-  // 3. Handle Pasted CSV / TSV text
-  const handleParsePastedText = () => {
+  // 3. Handle Pasted CSV / TSV text via XLSX.read (properly handles quoted commas — B70)
+  const handleParsePastedText = async () => {
     if (!csvText.trim()) {
       setErrorMsg('Please paste CSV or tabular content to import.');
       return;
     }
 
-    const lines = csvText.trim().split('\n');
-    const rawRows = lines.map((line) =>
-      line.split(/[,\t]/).map((c) => c.trim().replace(/^["']|["']$/g, ''))
-    );
-    processRawRows(rawRows);
+    try {
+      const XLSX = await import('xlsx');
+      const workbook = XLSX.read(csvText.trim(), { type: 'string' });
+      const firstSheet = workbook.SheetNames[0];
+      if (!firstSheet || !workbook.Sheets[firstSheet]) {
+        setErrorMsg('Could not parse pasted text.');
+        return;
+      }
+      const rawRows: any[][] = XLSX.utils.sheet_to_json(workbook.Sheets[firstSheet], { header: 1, defval: '' });
+      processRawRows(rawRows);
+    } catch (err: any) {
+      setErrorMsg('Failed to parse pasted CSV: ' + (err?.message || 'Invalid format'));
+    }
   };
 
   const handleConfirmImport = () => {

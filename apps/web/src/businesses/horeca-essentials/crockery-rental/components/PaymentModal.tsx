@@ -31,6 +31,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('Final balance payment settlement');
   const [receiptSaved, setReceiptSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -44,26 +46,34 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
     return () => document.removeEventListener('keydown', handleEsc);
   }, [onClose]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (amount <= 0) return;
-
-    recordPayment({
-      booking_id: bookingId,
-      booking_number: bookingNumber,
-      invoice_id: invoice?.id,
-      customer_id: customerId,
-      customer_name: customerName,
-      amount,
-      method,
-      reference: reference || `REF-${Date.now().toString().slice(-6)}`,
-      notes,
-      date: new Date().toISOString(),
-      received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
-      direction: 'received',
-    });
-
-    setReceiptSaved(true);
+    if (saving || !Number.isFinite(amount) || amount <= 0) return;
+    setErrorMsg(null);
+    setSaving(true);
+    try {
+      const res = await recordPayment({
+        booking_id: bookingId,
+        booking_number: bookingNumber,
+        invoice_id: invoice?.id,
+        customer_id: customerId,
+        customer_name: customerName,
+        amount,
+        method,
+        reference: reference || `REF-${Date.now().toString().slice(-6)}`,
+        notes,
+        date: new Date().toISOString(),
+        received_by: role === 'owner' ? 'Owner' : 'Counter Staff',
+        direction: 'received',
+      });
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Failed to save payment. Please try again.');
+        return;
+      }
+      setReceiptSaved(true);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -169,7 +179,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
                     `Hello ${customerName},\n\nWe have received payment of *₹${amount.toLocaleString('en-IN')}* for Booking *#${bookingNumber}* via ${method}.\n` +
                       `Reference: ${reference || 'Confirmed'}\n\nThank you for choosing *${profile.name}*!`
                   );
-                  window.open(`https://wa.me/?text=${text}`, '_blank');
+                  const rawPhone = (invoice?.customer_phone || booking?.customer_phone || matchedCustomer?.phone || '').replace(/\D/g, '');
+                  const waPhone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
+                  const base = waPhone ? `https://wa.me/${waPhone}` : 'https://wa.me/';
+                  window.open(`${base}?text=${text}`, '_blank', 'noopener,noreferrer');
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-bold text-white hover:bg-emerald-700 transition cursor-pointer"
               >
@@ -196,6 +209,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
+            {errorMsg && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-700 font-semibold">
+                {errorMsg}
+              </div>
+            )}
             {invoice && (
               <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 flex justify-between items-center text-amber-800">
                 <span>Invoice #{invoice.invoice_number} Balance Due:</span>
@@ -271,9 +289,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ booking, invoice, on
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-emerald-600 px-5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-95"
+                disabled={saving}
+                className="rounded-lg bg-emerald-600 px-5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 active:scale-95"
               >
-                Save Payment & Update Balance
+                {saving ? 'Saving...' : 'Save Payment & Update Balance'}
               </button>
             </div>
           </form>

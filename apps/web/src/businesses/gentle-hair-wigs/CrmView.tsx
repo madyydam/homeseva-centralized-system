@@ -431,7 +431,7 @@ export function CrmView({
       setConversionModalLead(lead);
       return;
     }
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const updates: Partial<CrmLeadItem> = { status, updatedAt: todayYMD };
     if (status !== 'Follow-up') {
       updates.nextFollowUpDate = undefined;
@@ -441,7 +441,7 @@ export function CrmView({
   }, []);
 
   const handleConfirmConversion = useCallback((leadId: string, studioSlug: string, studioName: string) => {
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     gentleHairWigsDb.updateCentralCrmLead(leadId, {
       status: 'Converted',
       studioSlug,
@@ -454,7 +454,7 @@ export function CrmView({
   }, []);
 
   const handleUpdateCalls = useCallback((leadId: string, callCount: number) => {
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     gentleHairWigsDb.updateCentralCrmLead(leadId, { callCount, updatedAt: todayYMD });
     setNotificationMsg(`Calls updated to ${callCount} (Activity recorded)!`);
   }, []);
@@ -481,7 +481,7 @@ export function CrmView({
   const handleSaveNotes = useCallback(() => {
     if (!activeNotesLead) return;
     const cleanList = editingNotes.map((n) => n.trim()).filter((n) => n.length > 0);
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const updates: Partial<CrmLeadItem> = {
       status: activeNotesLead.status,
       studioSlug: activeNotesLead.studioSlug,
@@ -519,7 +519,7 @@ export function CrmView({
       ? (studios.find((s) => s.slug === newStudioSlug) || studios[0]!)
       : null;
 
-    const todayYMD = new Date().toISOString().split('T')[0] || '2026-10-30';
+    const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const leadDate = newLeadDate || todayYMD;
 
     gentleHairWigsDb.addCentralCrmLead({

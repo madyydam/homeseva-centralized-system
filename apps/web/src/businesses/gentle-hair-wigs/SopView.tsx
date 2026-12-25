@@ -159,7 +159,12 @@ export function SopView({ branch, data, onDataChange, userRole }: SopViewProps) 
   const totalTasks = data.dailyTasks.length;
   const completedTasks = useMemo(() => data.dailyTasks.filter((t) => t.completed).length, [data.dailyTasks]);
   const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-  const totalAssetsValue = useMemo(() => data.assets.reduce((sum, a) => sum + a.purchaseCost, 0), [data.assets]);
+  const totalAssetsValue = useMemo(
+    () => data.assets.reduce((sum, a) => sum + (Number(a.purchaseCost) || 0) * Math.max(1, Number(a.quantity) || 1), 0),
+    [data.assets]
+  );
+  const auditGrade =
+    totalAuditScore >= 90 ? 'Grade A' : totalAuditScore >= 75 ? 'Grade B' : totalAuditScore >= 60 ? 'Grade C' : 'Needs Action';
 
   return (
     <div className="space-y-6">
@@ -193,7 +198,7 @@ export function SopView({ branch, data, onDataChange, userRole }: SopViewProps) 
             </div>
             <div className="bg-white/10 backdrop-blur-xs rounded-xl p-3 border border-white/10 col-span-2 sm:col-span-1">
               <span className="text-[10px] text-amber-300 font-bold block uppercase tracking-wider">Audit Rating</span>
-              <span className="text-sm font-black text-amber-200 font-mono">{totalAuditScore}/100 Grade A</span>
+              <span className="text-sm font-black text-amber-200 font-mono">{totalAuditScore}/100 {auditGrade}</span>
               <span className="text-[9px] text-amber-200/70 block mt-0.5">Investor Compliant</span>
             </div>
           </div>

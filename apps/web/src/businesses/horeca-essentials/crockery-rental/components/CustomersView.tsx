@@ -645,13 +645,15 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onSelectInvoice })
                 <div className="pt-2 border-t border-border/60 flex justify-between items-center text-[11px] text-muted-foreground">
                   <span>
                     {metrics.custBookings.length} Bookings
-                    {(rateCountByCustomer.get(cust.id) || 0) > 0 && (
+                    {role !== 'godown' && (rateCountByCustomer.get(cust.id) || 0) > 0 && (
                       <span className="ml-1.5 text-amber-700 font-semibold">
                         • {rateCountByCustomer.get(cust.id)} Rates
                       </span>
                     )}
                   </span>
-                  <span>Billed: <strong className="text-foreground">₹{metrics.totalBilled.toLocaleString('en-IN')}</strong></span>
+                  {role !== 'godown' && (
+                    <span>Billed: <strong className="text-foreground">₹{metrics.totalBilled.toLocaleString('en-IN')}</strong></span>
+                  )}
                   {metrics.totalBrokenOrMissing > 0 && (
                     <span className="text-rose-600 font-semibold">{metrics.totalBrokenOrMissing} Lost/Broken</span>
                   )}
@@ -693,24 +695,28 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onSelectInvoice })
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setLedgerCustomerId(selectedCustomer.id)}
-                  title="Open detailed Tally / ERP Party Ledger"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
-                >
-                  <BookOpen className="h-3.5 w-3.5" />
-                  <span>Ledger</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRateCardCustomerId(selectedCustomer.id)}
-                  title="Open customer item-wise Rate Card"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-500/20 transition cursor-pointer"
-                >
-                  <Tags className="h-3.5 w-3.5" />
-                  <span>Rate Card ({rateCountByCustomer.get(selectedCustomer.id) || 0})</span>
-                </button>
+                {role !== 'godown' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setLedgerCustomerId(selectedCustomer.id)}
+                      title="Open detailed Tally / ERP Party Ledger"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>Ledger</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRateCardCustomerId(selectedCustomer.id)}
+                      title="Open customer item-wise Rate Card"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-500/20 transition cursor-pointer"
+                    >
+                      <Tags className="h-3.5 w-3.5" />
+                      <span>Rate Card ({rateCountByCustomer.get(selectedCustomer.id) || 0})</span>
+                    </button>
+                  </>
+                )}
                 {canEditCustomer && (
                   <button
                     type="button"

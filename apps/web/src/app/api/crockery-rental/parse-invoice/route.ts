@@ -106,9 +106,10 @@ function parseSpreadsheet(buffer: Buffer): Partial<Invoice> {
       const cellLower = cell.toLowerCase();
       const nextCell = cleanText(row[c + 1]);
 
-      if (cellLower.includes('invoice no') || cellLower.includes('inv no') || cellLower === 'invoice #') {
-        const parts = cell.split(/[:#-]/);
-        invoiceNumber = parts.length > 1 && parts[1]?.trim() ? parts[1].trim() : nextCell;
+      if (!invoiceNumber && (cellLower.includes('invoice no') || cellLower.includes('inv no') || cellLower === 'invoice #')) {
+        const colonIdx = cell.indexOf(':');
+        const inlineVal = colonIdx !== -1 ? cell.slice(colonIdx + 1).trim() : '';
+        invoiceNumber = inlineVal || nextCell;
       }
       if (cellLower.includes('invoice date') || cellLower.includes('dated') || cellLower === 'date') {
         const parts = cell.split(/[:]/);
@@ -210,7 +211,7 @@ function parseSpreadsheet(buffer: Buffer): Partial<Invoice> {
       if (!desc) continue;
 
       const descLower = desc.toLowerCase();
-      // Skip summary rows
+      // Skip summary & charge rows (B51: prevent double-counting transport/advance/discount as rental items)
       if (
         descLower.includes('total') ||
         descLower.includes('subtotal') ||
@@ -221,9 +222,14 @@ function parseSpreadsheet(buffer: Buffer): Partial<Invoice> {
         descLower.includes('igst') ||
         descLower.includes('grand total') ||
         descLower.includes('balance') ||
-        descLower.includes('round off')
+        descLower.includes('round off') ||
+        descLower.includes('transport') ||
+        descLower.includes('freight') ||
+        descLower.includes('advance') ||
+        descLower.includes('discount') ||
+        descLower.includes('late fee')
       ) {
-        if (descLower.includes('transport') && amountCol !== -1) {
+        if ((descLower.includes('transport') || descLower.includes('freight')) && amountCol !== -1) {
           transportCharge = parseNum(row[amountCol]) || transportCharge;
         }
         if (descLower.includes('advance') && amountCol !== -1) {
@@ -231,6 +237,9 @@ function parseSpreadsheet(buffer: Buffer): Partial<Invoice> {
         }
         if (descLower.includes('discount') && amountCol !== -1) {
           discount = parseNum(row[amountCol]) || discount;
+        }
+        if (descLower.includes('late fee') && amountCol !== -1) {
+          lateFee = parseNum(row[amountCol]) || lateFee;
         }
         continue;
       }
@@ -383,17 +392,22 @@ Return ONLY a valid JSON object matching this schema without any markdown format
   for (const model of models) {
     try {
       const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(25000),
         }
       );
 
       if (!response.ok) {
-        const errorText = await response.text();
-        lastError = new Error(`Gemini API error (${model}: ${response.status}): ${errorText}`);
+        const errorText = await response.text().catch(() => '');
+        console.error(`[parseWithGemini] ${model} failed (${response.status}):`, errorText.slice(0, 500));
+        lastError = new Error('AI document parser is temporarily unavailable.');
         continue;
       }
 
@@ -503,6 +517,9 @@ export async function POST(req: NextRequest) {
 
     // 0. Client-extracted OCR text (from local image scanner — zero API key required)
     if (ocrText) {
+      if (ocrText.length > 200_000) {
+        return NextResponse.json({ error: 'OCR text payload exceeds maximum allowed size.' }, { status: 413 });
+      }
       const parsed = parseInvoiceTextToDraft(ocrText);
       return NextResponse.json({
         success: true,
@@ -513,6 +530,14 @@ export async function POST(req: NextRequest) {
 
     if (!file) {
       return NextResponse.json({ error: 'No file uploaded' }, { status: 400 });
+    }
+
+    const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { error: 'File is too large. Maximum allowed upload size is 10 MB.' },
+        { status: 413 }
+      );
     }
 
     const fileName = file.name.toLowerCase();
@@ -529,8 +554,9 @@ export async function POST(req: NextRequest) {
           data: parsed,
         });
       } catch (err: any) {
+        console.error('[parse-invoice] spreadsheet error:', err);
         return NextResponse.json(
-          { error: `Spreadsheet parsing error: ${err.message || 'Unknown error'}` },
+          { error: 'Could not parse spreadsheet file. Please check the template format.' },
           { status: 422 }
         );
       }
@@ -568,8 +594,9 @@ export async function POST(req: NextRequest) {
           { status: 422 }
         );
       } catch (err: any) {
+        console.error('[parse-invoice] pdf error:', err);
         return NextResponse.json(
-          { error: `PDF reading failed: ${err?.message || 'Could not extract PDF text'}` },
+          { error: 'Could not extract text from PDF file.' },
           { status: 422 }
         );
       }
@@ -595,7 +622,8 @@ export async function POST(req: NextRequest) {
           const parsed = await parseWithGemini(buffer, mimeType, serverApiKey);
           return NextResponse.json({ success: true, mode: 'ai_vision', data: parsed });
         } catch (err: any) {
-          return NextResponse.json({ error: err?.message || 'Image extraction failed' }, { status: 422 });
+          console.error('[parse-invoice] image error:', err);
+          return NextResponse.json({ error: 'Image extraction failed. Please try again.' }, { status: 422 });
         }
       }
 
@@ -610,9 +638,9 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   } catch (error: any) {
-    console.error('Invoice parse error:', error);
+    console.error('[parse-invoice] internal error:', error);
     return NextResponse.json(
-      { error: error.message || 'Internal server error while parsing invoice' },
+      { error: 'Internal server error while parsing invoice' },
       { status: 500 }
     );
   }

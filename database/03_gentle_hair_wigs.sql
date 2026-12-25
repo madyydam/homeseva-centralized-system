@@ -26,8 +26,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -45,38 +43,7 @@ BEGIN
 
 END $$;
 
--- 4. GENTLE OPERATIONAL TABLES
-CREATE TABLE IF NOT EXISTS public.gentle_crm_leads (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  telecaller_id TEXT,
-  telecaller_name TEXT,
-  telecaller_email TEXT,
-  sr_no INT,
-  studio_slug TEXT NOT NULL DEFAULT 'viman-nagar',
-  studio_name TEXT NOT NULL DEFAULT 'Studio of Viman Nagar',
-  client_name TEXT NOT NULL DEFAULT 'Inquiry',
-  phone TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'Interested',
-  custom_status_text TEXT,
-  call_count INT NOT NULL DEFAULT 0,
-  notes_list JSONB NOT NULL DEFAULT '[]'::jsonb,
-  city TEXT,
-  source TEXT,
-  stage TEXT,
-  hair_loss_concern TEXT,
-  interest_category TEXT,
-  estimated_budget NUMERIC(12, 2),
-  assigned_specialist TEXT,
-  last_contact_date TEXT,
-  next_follow_up_date TEXT,
-  notes TEXT,
-  priority TEXT DEFAULT 'Normal',
-  lead_date TIMESTAMPTZ DEFAULT NOW(),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
+-- 4. GENTLE OPERATIONAL TABLES (Aligned with Prisma schema)
 CREATE TABLE IF NOT EXISTS public.gentle_leads (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
   business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
@@ -106,89 +73,161 @@ CREATE TABLE IF NOT EXISTS public.gentle_leads (
 
 CREATE TABLE IF NOT EXISTS public.gentle_studios (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  slug TEXT UNIQUE NOT NULL,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,
   name TEXT NOT NULL,
+  "shortName" TEXT NOT NULL,
   address TEXT,
-  phone TEXT,
-  city TEXT NOT NULL,
-  manager_name TEXT,
-  is_active BOOLEAN NOT NULL DEFAULT true,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  "isCustom" BOOLEAN NOT NULL DEFAULT false,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE ("businessId", slug)
 );
 
 CREATE TABLE IF NOT EXISTS public.gentle_appointments (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  lead_id TEXT REFERENCES public.gentle_leads(id) ON DELETE SET NULL,
-  client_name TEXT NOT NULL,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "clientName" TEXT NOT NULL,
   phone TEXT NOT NULL,
-  appointment_date DATE NOT NULL,
-  time_slot TEXT NOT NULL,
-  studio TEXT NOT NULL DEFAULT 'Viman Nagar',
-  specialist TEXT,
-  purpose TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'SCHEDULED',
-  notes TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  "serviceType" TEXT NOT NULL,
+  suite TEXT NOT NULL,
+  "stylistName" TEXT NOT NULL,
+  "appointmentDate" TEXT NOT NULL,
+  "timeSlot" TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Scheduled',
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS public.gentle_orders (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  order_number TEXT UNIQUE NOT NULL,
-  client_name TEXT NOT NULL,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "clientName" TEXT NOT NULL,
   phone TEXT NOT NULL,
-  system_type TEXT NOT NULL,
-  hair_specifications JSONB NOT NULL DEFAULT '{}'::jsonb,
-  total_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  advance_paid NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  balance_due NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  order_status TEXT NOT NULL DEFAULT 'CONFIRMED',
-  fitting_date DATE,
-  studio TEXT NOT NULL DEFAULT 'Viman Nagar',
-  specialist TEXT,
+  "wigType" TEXT NOT NULL,
+  density TEXT NOT NULL,
+  "hairLength" TEXT NOT NULL,
+  "hairShade" TEXT NOT NULL,
+  amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  "advancePaid" NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  "fittingDate" TEXT NOT NULL,
+  stage TEXT NOT NULL DEFAULT 'Measurements Recorded',
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_measurements (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "clientName" TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  "hairLossType" TEXT NOT NULL,
+  circumference TEXT NOT NULL,
+  "frontToNape" TEXT NOT NULL,
+  "earToEar" TEXT NOT NULL,
+  "templeToTemple" TEXT NOT NULL,
+  "baseSize" TEXT NOT NULL,
+  "baseMaterial" TEXT NOT NULL,
+  "attachmentMethod" TEXT NOT NULL,
   notes TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  "recordedAt" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS public.gentle_inventory (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  item_code TEXT UNIQUE NOT NULL,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
   category TEXT NOT NULL,
-  base_type TEXT,
-  hair_type TEXT,
-  hair_length TEXT,
-  hair_color TEXT,
-  stock_quantity INT NOT NULL DEFAULT 0,
-  unit_cost NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  selling_price NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  min_alert_level INT NOT NULL DEFAULT 2,
-  studio_location TEXT NOT NULL DEFAULT 'Viman Nagar',
-  is_active BOOLEAN NOT NULL DEFAULT true,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  "stockQuantity" INT NOT NULL DEFAULT 0,
+  "reorderLevel" INT NOT NULL DEFAULT 0,
+  "unitPrice" NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  unit TEXT NOT NULL DEFAULT 'Units',
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS public.gentle_invoices (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
-  invoice_number TEXT UNIQUE NOT NULL,
-  client_name TEXT NOT NULL,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "invoiceNumber" TEXT NOT NULL,
+  "clientName" TEXT NOT NULL,
   phone TEXT NOT NULL,
-  total_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  tax_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  discount_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  payment_mode TEXT NOT NULL DEFAULT 'UPI',
-  payment_status TEXT NOT NULL DEFAULT 'PAID',
-  invoice_date DATE NOT NULL DEFAULT CURRENT_DATE,
-  studio TEXT NOT NULL DEFAULT 'Viman Nagar',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  "itemsSummary" TEXT NOT NULL,
+  subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  "gstAmount" NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  "totalAmount" NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  "paymentMode" TEXT NOT NULL DEFAULT 'UPI / QR Pay',
+  "paymentStatus" TEXT NOT NULL DEFAULT 'Paid',
+  "invoiceDate" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_finance_transactions (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  type TEXT NOT NULL,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  date TEXT NOT NULL,
+  month TEXT NOT NULL,
+  "paymentMode" TEXT NOT NULL DEFAULT 'UPI / QR Pay',
+  "recordedBy" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_assets (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  quantity INT NOT NULL DEFAULT 1,
+  condition TEXT NOT NULL DEFAULT 'Good',
+  "purchaseCost" NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  location TEXT NOT NULL,
+  "lastServiceDate" TEXT,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_daily_tasks (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "taskTitle" TEXT NOT NULL,
+  category TEXT NOT NULL,
+  "assignedTo" TEXT NOT NULL,
+  "timeSlot" TEXT NOT NULL,
+  completed BOOLEAN NOT NULL DEFAULT false,
+  "completedAt" TEXT,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gentle_call_logs (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "businessId" TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003' REFERENCES public.businesses(id) ON DELETE CASCADE,
+  "studioSlug" TEXT NOT NULL DEFAULT 'viman-nagar',
+  "clientName" TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  "callType" TEXT NOT NULL,
+  status TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  date TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS public.telecaller_daily_reports (
@@ -212,6 +251,7 @@ CREATE TABLE IF NOT EXISTS public.telecaller_daily_reports (
 
 CREATE TABLE IF NOT EXISTS public.gentle_daily_reports (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
   member_id TEXT NOT NULL,
   member_name TEXT NOT NULL,
   report_date DATE NOT NULL,
@@ -227,7 +267,7 @@ CREATE TABLE IF NOT EXISTS public.gentle_daily_reports (
 
 CREATE TABLE IF NOT EXISTS public.gentle_leave_applications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'gentle-hair-wigs',
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000003',
   member_id TEXT NOT NULL,
   member_name TEXT NOT NULL,
   member_role TEXT NOT NULL DEFAULT 'Cold Caller',
@@ -256,12 +296,16 @@ CREATE TABLE IF NOT EXISTS public.crm_lead_daily_activities (
 );
 
 -- 5. INDEXES
-CREATE INDEX IF NOT EXISTS idx_gentle_crm_leads_caller ON public.gentle_crm_leads(telecaller_id);
-CREATE INDEX IF NOT EXISTS idx_gentle_crm_leads_biz ON public.gentle_crm_leads(business_id);
-CREATE INDEX IF NOT EXISTS idx_gentle_crm_leads_phone ON public.gentle_crm_leads(phone);
 CREATE INDEX IF NOT EXISTS idx_gentle_leads_biz ON public.gentle_leads(business_id);
-CREATE INDEX IF NOT EXISTS idx_gentle_orders_biz ON public.gentle_orders(business_id);
-CREATE INDEX IF NOT EXISTS idx_gentle_invoices_biz ON public.gentle_invoices(business_id);
+CREATE INDEX IF NOT EXISTS idx_gentle_orders_biz_studio ON public.gentle_orders("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_invoices_biz_studio ON public.gentle_invoices("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_appointments_biz_studio ON public.gentle_appointments("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_inventory_biz_studio ON public.gentle_inventory("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_measurements_biz_studio ON public.gentle_measurements("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_finance_biz_month ON public.gentle_finance_transactions("businessId", month);
+CREATE INDEX IF NOT EXISTS idx_gentle_assets_biz_studio ON public.gentle_assets("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_tasks_biz_studio ON public.gentle_daily_tasks("businessId", "studioSlug");
+CREATE INDEX IF NOT EXISTS idx_gentle_call_logs_biz_studio ON public.gentle_call_logs("businessId", "studioSlug");
 CREATE INDEX IF NOT EXISTS idx_telecaller_reports_biz_date ON public.telecaller_daily_reports(business_id, report_date);
 CREATE INDEX IF NOT EXISTS idx_gentle_reports_member_date ON public.gentle_daily_reports(member_id, report_date);
 CREATE INDEX IF NOT EXISTS idx_gentle_leave_member_date ON public.gentle_leave_applications(member_id, leave_date);

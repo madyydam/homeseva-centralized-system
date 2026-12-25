@@ -47,12 +47,14 @@ export const AvailabilityView: React.FC<AvailabilityViewProps> = ({ onBookItem }
       return { reservedByItemId: reserved, collidingByItemId: collisions, datesValid: false };
     }
 
-    const bufferMs = (profile.return_buffer_days || 1) * 86400000;
+    const bufferDays = profile.return_buffer_days ?? 1;
+    const bufferMs = Math.max(0, Number.isFinite(bufferDays) ? bufferDays : 1) * 86400000;
     for (let i = 0; i < bookings.length; i++) {
       const b = bookings[i];
       if (!b || !['Confirmed', 'Dispatched', 'Overdue'].includes(b.status)) continue;
       const bStart = new Date(b.delivery_date || '').getTime();
       const bEnd = new Date(b.expected_return_date || '').getTime() + bufferMs;
+      if (!Number.isFinite(bStart) || !Number.isFinite(bEnd)) continue;
 
       if (bStart <= reqEnd && bEnd >= reqStart) {
         for (let j = 0; j < b.items.length; j++) {

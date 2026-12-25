@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { prisma, resolveBusinessId } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import { serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
-async function isAuthorized(): Promise<boolean> {
+async function getActor(): Promise<{ authorized: boolean; canManage: boolean }> {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+  if (saSession?.isSuperAdmin) return { authorized: true, canManage: true };
 
   const staffSession = await getCurrentStaffSession();
   if (
@@ -16,10 +17,16 @@ async function isAuthorized(): Promise<boolean> {
       staffSession.businessSlug === 'printbooth' ||
       staffSession.businessSlug === '7')
   ) {
-    return true;
+    const roleLower = (staffSession.role || '').trim().toLowerCase();
+    const canManage =
+      roleLower.includes('own') ||
+      roleLower.includes('manag') ||
+      roleLower.includes('exec') ||
+      roleLower.includes('admin');
+    return { authorized: true, canManage };
   }
 
-  return false;
+  return { authorized: false, canManage: false };
 }
 
 function formatTicket(t: any) {
@@ -38,50 +45,44 @@ function formatTicket(t: any) {
 
 export async function GET() {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
     const canonicalBizId = await resolveBusinessId('adjs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found', tickets: [] }, { status: 404 });
+    }
     const rows = await prisma.printboothSupportTicket.findMany({
       where: {
-        businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
+        businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
       },
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
 
-    return NextResponse.json({
-      success: true,
-      tickets: rows.map(formatTicket),
-    });
-  } catch (err: any) {
-    console.error('Error fetching printbooth tickets:', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Failed to fetch tickets', tickets: [] },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, tickets: rows.map(formatTicket) });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'GET /api/printbooth/tickets', 'Failed to fetch tickets.');
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
     const canonicalBizId = await resolveBusinessId('adjs');
-    const body = await req.json();
-    const {
-      ticketNumber,
-      merchantName,
-      phone,
-      issueType,
-      status = 'Open',
-      resolutionNotes,
-    } = body;
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+    const body = await req.json().catch(() => ({}));
+    const merchantName = typeof body?.merchantName === 'string' ? body.merchantName.trim() : '';
+    const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
+    const issueType = typeof body?.issueType === 'string' ? body.issueType.trim() : '';
 
     if (!merchantName || !phone || !issueType) {
       return NextResponse.json(
@@ -95,54 +96,52 @@ export async function POST(req: NextRequest) {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id)
         ? body.id
         : crypto.randomUUID();
-    const assignedNumber = ticketNumber || `PB-TCK-${Date.now().toString().slice(-6)}`;
+    const assignedNumber = typeof body.ticketNumber === 'string' && body.ticketNumber.trim()
+      ? body.ticketNumber.trim()
+      : `PB-TCK-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
     const ticket = await prisma.printboothSupportTicket.create({
       data: {
         id: assignedId,
         businessId: canonicalBizId,
         ticketNumber: assignedNumber,
-        merchantName: merchantName.trim(),
-        phone: phone.trim(),
-        issueType: String(issueType),
-        status: String(status),
-        resolutionNotes: resolutionNotes?.trim() || null,
+        merchantName,
+        phone,
+        issueType,
+        status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'Open',
+        resolutionNotes: typeof body.resolutionNotes === 'string' ? body.resolutionNotes.trim() || null : null,
       },
     });
 
-    return NextResponse.json({
-      success: true,
-      ticket: formatTicket(ticket),
-    });
-  } catch (err: any) {
-    console.error('Error creating printbooth ticket:', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Failed to create ticket' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, ticket: formatTicket(ticket) });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'POST /api/printbooth/tickets', 'Failed to create ticket.');
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+    if (!actor.canManage) {
+      return NextResponse.json({ success: false, error: 'Forbidden: Only Owner or Manager can update support tickets.' }, { status: 403 });
     }
 
     const canonicalBizId = await resolveBusinessId('adjs');
-    const body = await req.json();
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+    const body = await req.json().catch(() => ({}));
     const { id, status, resolutionNotes } = body;
 
-    if (!id) {
+    if (!id || typeof id !== 'string') {
       return NextResponse.json({ success: false, error: 'Ticket ID is required' }, { status: 400 });
     }
 
     const existing = await prisma.printboothSupportTicket.findFirst({
-      where: {
-        id,
-        businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
-      },
+      where: { id, businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] } },
     });
 
     if (!existing) {
@@ -150,35 +149,30 @@ export async function PATCH(req: NextRequest) {
     }
 
     const data: any = {};
-    if (status !== undefined) data.status = status;
-    if (resolutionNotes !== undefined) data.resolutionNotes = resolutionNotes;
+    if (status !== undefined) data.status = String(status);
+    if (resolutionNotes !== undefined) data.resolutionNotes = resolutionNotes ? String(resolutionNotes) : null;
 
-    const updated = await prisma.printboothSupportTicket.update({
-      where: { id },
-      data,
-    });
-
-    return NextResponse.json({
-      success: true,
-      ticket: formatTicket(updated),
-    });
-  } catch (err: any) {
-    console.error('Error updating printbooth ticket:', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Failed to update ticket' },
-      { status: 500 }
-    );
+    const updated = await prisma.printboothSupportTicket.update({ where: { id }, data });
+    return NextResponse.json({ success: true, ticket: formatTicket(updated) });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'PATCH /api/printbooth/tickets', 'Failed to update ticket.');
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+    if (!actor.canManage) {
+      return NextResponse.json({ success: false, error: 'Forbidden: Only Owner or Manager can delete support tickets.' }, { status: 403 });
     }
 
     const canonicalBizId = await resolveBusinessId('adjs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
@@ -186,19 +180,15 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Ticket ID is required' }, { status: 400 });
     }
 
-    await prisma.printboothSupportTicket.deleteMany({
-      where: {
-        id,
-        businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
-      },
+    const del = await prisma.printboothSupportTicket.deleteMany({
+      where: { id, businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] } },
     });
+    if (del.count === 0) {
+      return NextResponse.json({ success: false, error: 'Ticket not found' }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true, message: 'Ticket deleted successfully' });
-  } catch (err: any) {
-    console.error('Error deleting printbooth ticket:', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Failed to delete ticket' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'DELETE /api/printbooth/tickets', 'Failed to delete ticket.');
   }
 }

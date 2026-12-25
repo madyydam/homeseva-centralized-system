@@ -1,158 +1,141 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma, resolveBusinessId } from '@homeseva/db';
 import { getCurrentStaffSession, getCurrentSuperAdminSession } from '@/lib/authSession';
+import {
+  asNonEmptyString,
+  getIstNowParts,
+  parseStrictYmdDate,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
-async function isAuthorized(): Promise<boolean> {
-  const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+interface EncodedReportMeta {
+  punchInTime?: string | null;
+  punchOutTime?: string | null;
+  totalHours?: number;
+  appointmentsBooked?: number;
+  followUpsDue?: number;
+  workSummary?: string;
+  status?: string;
+  isHoliday?: boolean;
+}
 
+const VALID_STATUSES = new Set(['PRESENT', 'HOLIDAY', 'LEAVE', 'HALF_DAY', 'ABSENT']);
+
+async function getActor() {
+  const saSession = await getCurrentSuperAdminSession();
+  if (saSession?.isSuperAdmin) {
+    return {
+      authorized: true,
+      canManage: true,
+      memberId: saSession.sub,
+      memberName: saSession.username || 'Super Admin',
+    };
+  }
   const staffSession = await getCurrentStaffSession();
   if (
     staffSession &&
-    (staffSession.businessSlug === 'gentle-hair-wigs' ||
-      staffSession.businessSlug === '3')
+    (staffSession.businessSlug === 'gentle-hair-wigs' || staffSession.businessSlug === '3')
   ) {
-    return true;
+    const roleLower = (staffSession.role || '').trim().toLowerCase();
+    const canManage =
+      roleLower.includes('own') ||
+      roleLower.includes('manag') ||
+      roleLower.includes('partner') ||
+      roleLower.includes('admin');
+    return {
+      authorized: true,
+      canManage,
+      memberId: staffSession.memberId || staffSession.sub,
+      memberName: staffSession.memberName || staffSession.username || 'Staff Member',
+    };
   }
-
-  return false;
+  return { authorized: false, canManage: false, memberId: '', memberName: '' };
 }
 
 function parseUtcMidnight(dateStr: string): Date {
-  const clean = dateStr.slice(0, 10);
-  return new Date(`${clean}T00:00:00.000Z`);
+  return new Date(`${dateStr.slice(0, 10)}T00:00:00.000Z`);
 }
 
-// Persistent in-process cache to ensure instant availability and durability
-const inMemoryReportsCache = new Map<string, any>();
+function decodeNotesMeta(notes: string | null | undefined): EncodedReportMeta {
+  if (!notes) return {};
+  try {
+    const parsed = JSON.parse(notes);
+    if (parsed && typeof parsed === 'object' && parsed.__meta === 1) {
+      return parsed as EncodedReportMeta;
+    }
+  } catch {}
+  return { workSummary: notes };
+}
+
+function serializeReport(r: any) {
+  const meta = decodeNotesMeta(r.notes);
+  const rawStatus = String(meta.status || 'PRESENT').toUpperCase();
+  const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PRESENT';
+  return {
+    id: r.id,
+    staffId: r.telecallerId,
+    staffName: r.telecallerName,
+    branch: r.branch || 'viman-nagar',
+    reportDate: r.reportDate.toISOString().slice(0, 10),
+    punchInTime: meta.punchInTime ?? null,
+    punchOutTime: meta.punchOutTime ?? null,
+    totalHours: Number(meta.totalHours) || 0,
+    callsMade: Number(r.callsMade) || 0,
+    callsConnected: Number(r.callsConnected) || 0,
+    appointmentsBooked: Number(meta.appointmentsBooked ?? r.interestedCount) || 0,
+    convertedClients: Number(r.closedCount) || 0,
+    followUpsDue: Number(meta.followUpsDue ?? r.callbackCount) || 0,
+    workSummary: meta.workSummary || '',
+    status,
+    isHoliday: Boolean(meta.isHoliday || status === 'HOLIDAY'),
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
 
 export async function GET(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
     const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+
     const { searchParams } = new URL(req.url);
     const branch = searchParams.get('branch') || 'viman-nagar';
-    const date = searchParams.get('date') || new Date().toISOString().slice(0, 10);
+    const rawDate = searchParams.get('date');
+    const date = rawDate ? parseStrictYmdDate(rawDate) : getIstNowParts().dateYmd;
+    if (!date) {
+      return NextResponse.json({ success: false, error: 'Invalid date format (expected YYYY-MM-DD).' }, { status: 400 });
+    }
     const allDates = searchParams.get('allDates') === 'true';
+    const requestedStaffId = asNonEmptyString(searchParams.get('staffId'));
 
-    // 1. Try fetching from telecallerDailyReport table
-    let dbReports: any[] = [];
-    try {
-      const reports = await prisma.telecallerDailyReport.findMany({
-        where: {
-          businessId: { in: [canonicalBizId, 'gentle-hair-wigs', '3'] },
-          ...(allDates ? {} : { reportDate: parseUtcMidnight(date) }),
-          ...(branch !== 'all' ? { branch } : {}),
-        },
-        orderBy: { reportDate: 'desc' },
-      });
+    const where: any = {
+      businessId: { in: [canonicalBizId, 'gentle-hair-wigs', '3'] },
+      ...(allDates ? {} : { reportDate: parseUtcMidnight(date) }),
+      ...(branch !== 'all' ? { branch } : {}),
+    };
 
-      if (Array.isArray(reports) && reports.length > 0) {
-        dbReports = reports.map((r) => ({
-          ...r,
-          report_date: r.reportDate.toISOString().slice(0, 10),
-          staff_id: r.telecallerId,
-          staff_name: r.telecallerName,
-          calls_made: r.callsMade,
-          calls_connected: r.callsConnected,
-        }));
-      }
-    } catch (err) {
-      console.warn('Could not query telecaller_daily_reports table directly:', err);
+    // Enforce self-scoping for non-manager staff (B40/B66)
+    if (!actor.canManage) {
+      where.telecallerId = actor.memberId;
+    } else if (requestedStaffId) {
+      where.telecallerId = requestedStaffId;
     }
 
-    // 2. If table returned no rows, fall back to audit_logs where attendance was recorded
-    if (dbReports.length === 0) {
-      try {
-        const auditData = await prisma.auditLog.findMany({
-          where: {
-            businessSlug: 'gentle-hair-wigs',
-            entityType: 'attendance_report',
-          },
-          orderBy: { createdAt: 'desc' },
-        });
-
-        if (Array.isArray(auditData)) {
-          const seen = new Set<string>();
-          auditData.forEach((a) => {
-            const m = (a.metadata as any) || {};
-            if ((allDates || m.reportDate === date) && (!branch || branch === 'all' || m.branch === branch)) {
-              const dedupeKey = `${a.entityId}_${m.reportDate || date}_${m.branch}`;
-              if (!seen.has(dedupeKey)) {
-                seen.add(dedupeKey);
-                dbReports.push({
-                  id: a.id,
-                  staff_id: a.entityId,
-                  staff_name: a.actorIdentifier || 'Staff Member',
-                  branch: m.branch || branch,
-                  report_date: m.reportDate || date,
-                  punch_in_time: m.punchInTime || null,
-                  punch_out_time: m.punchOutTime || null,
-                  total_hours: m.totalHours || 0,
-                  calls_made: m.callsMade || 0,
-                  calls_connected: m.callsConnected || 0,
-                  appointments_booked: m.appointmentsBooked || 0,
-                  convertedClients: m.convertedClients || 0,
-                  followUpsDue: m.followUpsDue || 0,
-                  work_summary: m.workSummary || '',
-                  status: m.status || (m.isHoliday ? 'HOLIDAY' : 'PRESENT'),
-                  is_holiday: !!m.isHoliday,
-                  created_at: a.createdAt.toISOString(),
-                });
-              }
-            }
-          });
-        }
-      } catch (err) {
-        console.warn('Audit logs attendance fallback error:', err);
-      }
-    }
-
-    // 3. Fall back to in-memory cache if DB returned nothing
-    if (dbReports.length === 0) {
-      inMemoryReportsCache.forEach((report) => {
-        if (
-          (allDates || report.reportDate === date) &&
-          (branch === 'all' || !branch || report.branch === branch)
-        ) {
-          dbReports.push(report);
-        }
-      });
-    }
-
-    // Format final response objects
-    const reports = dbReports.map((r) => {
-      const isDateObj = r.report_date instanceof Date;
-      const formattedDate = isDateObj
-        ? r.report_date.toISOString().slice(0, 10)
-        : r.report_date || r.reportDate || date;
-
-      return {
-        id: r.id || `rep_${r.staff_id || r.staffId}_${formattedDate}`,
-        staffId: r.staff_id || r.staffId || 'staff_1',
-        staffName: r.staff_name || r.staffName || 'Staff Member',
-        branch: r.branch || branch,
-        reportDate: formattedDate,
-        punchInTime: r.punch_in_time || r.punchInTime || null,
-        punchOutTime: r.punch_out_time || r.punchOutTime || null,
-        totalHours: Number(r.total_hours || r.totalHours || 0),
-        callsMade: Number(r.calls_made || r.callsMade || 0),
-        callsConnected: Number(r.calls_connected || r.callsConnected || 0),
-        appointmentsBooked: Number(r.appointments_booked || r.appointmentsBooked || 0),
-        convertedClients: Number(r.converted_clients || r.convertedClients || 0),
-        followUpsDue: Number(r.follow_ups_due || r.followUpsDue || 0),
-        workSummary: r.work_summary || r.workSummary || '',
-        status: r.status === 'HOLIDAY' ? 'HOLIDAY' : r.status === 'LEAVE' ? 'LEAVE' : r.status === 'HALF_DAY' ? 'HALF_DAY' : r.status || 'PRESENT',
-        isHoliday: r.is_holiday ?? r.isHoliday ?? r.status === 'HOLIDAY',
-        updatedAt: r.updated_at || r.updatedAt || new Date().toISOString(),
-      };
+    const dbRows = await prisma.telecallerDailyReport.findMany({
+      where,
+      orderBy: { reportDate: 'desc' },
+      take: 500,
     });
+
+    const reports = dbRows.map(serializeReport);
 
     return NextResponse.json({
       success: true,
@@ -161,96 +144,103 @@ export async function GET(req: NextRequest) {
       count: reports.length,
       reports,
     });
-  } catch (err: any) {
-    console.error('Error fetching daily reports:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'GET /api/gentle-hair-wigs/daily-reports', 'Failed to load daily reports.');
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const actor = await getActor();
+    if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await req.json();
-    const {
-      branch = 'viman-nagar',
-      staffId,
-      staffName,
-      reportDate,
+    const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const branch = asNonEmptyString(body?.branch) || 'viman-nagar';
+    const requestedStaffId = asNonEmptyString(body?.staffId);
+    const staffId = actor.canManage && requestedStaffId ? requestedStaffId : actor.memberId;
+    const staffName = asNonEmptyString(body?.staffName) || actor.memberName;
+    const reportDate = parseStrictYmdDate(body?.reportDate);
+
+    if (!staffId || !reportDate) {
+      return NextResponse.json(
+        { success: false, error: 'Valid staffId and reportDate (YYYY-MM-DD) are required.' },
+        { status: 400 }
+      );
+    }
+
+    const rawStatus = asNonEmptyString(body?.status).toUpperCase() || (body?.isHoliday ? 'HOLIDAY' : 'PRESENT');
+    const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PRESENT';
+    const isHoliday = Boolean(body?.isHoliday || status === 'HOLIDAY');
+    const callsMade = Math.max(0, Math.floor(Number(body?.callsMade) || 0));
+    const callsConnected = Math.max(0, Math.floor(Number(body?.callsConnected) || 0));
+    const appointmentsBooked = Math.max(0, Math.floor(Number(body?.appointmentsBooked) || 0));
+    const convertedClients = Math.max(0, Math.floor(Number(body?.convertedClients) || 0));
+    const followUpsDue = Math.max(0, Math.floor(Number(body?.followUpsDue) || 0));
+    const totalHours = Math.max(0, Math.min(24, Number(body?.totalHours) || 0));
+    const workSummary = typeof body?.workSummary === 'string' ? body.workSummary.slice(0, 4000) : '';
+    const punchInTime = asNonEmptyString(body?.punchInTime) || null;
+    const punchOutTime = asNonEmptyString(body?.punchOutTime) || null;
+
+    const encodedNotes = JSON.stringify({
+      __meta: 1,
       punchInTime,
       punchOutTime,
-      totalHours = 0,
-      callsMade = 0,
-      callsConnected = 0,
-      appointmentsBooked = 0,
-      convertedClients = 0,
-      followUpsDue = 0,
-      workSummary = '',
-      status = 'PRESENT',
-      isHoliday = false,
-    } = body;
+      totalHours,
+      appointmentsBooked,
+      followUpsDue,
+      workSummary,
+      status,
+      isHoliday,
+    });
 
-    const cacheKey = `${staffId}_${reportDate}_${branch}`;
-    const formattedReport = {
-      id: `rep_${staffId}_${reportDate}`,
-      staffId,
-      staffName,
-      branch,
-      reportDate,
-      punchInTime: punchInTime || null,
-      punchOutTime: punchOutTime || null,
-      totalHours: Number(totalHours) || 0,
-      callsMade: Number(callsMade) || 0,
-      callsConnected: Number(callsConnected) || 0,
-      appointmentsBooked: Number(appointmentsBooked) || 0,
-      convertedClients: Number(convertedClients) || 0,
-      followUpsDue: Number(followUpsDue) || 0,
-      workSummary: workSummary || '',
-      status: status === 'HOLIDAY' ? 'HOLIDAY' : status === 'LEAVE' ? 'LEAVE' : status === 'HALF_DAY' ? 'HALF_DAY' : status || 'PRESENT',
-      isHoliday: status === 'HOLIDAY',
-      updatedAt: new Date().toISOString(),
-    };
-    inMemoryReportsCache.set(cacheKey, formattedReport);
-
-    // Audit log entry for attendance tracking in PostgreSQL
-    try {
-      await prisma.auditLog.create({
-        data: {
-          actorType: 'STAFF',
-          actorIdentifier: staffName,
-          businessSlug: 'gentle-hair-wigs',
-          action: punchOutTime ? 'staff.report_submitted' : 'staff.punch_in',
-          entityType: 'attendance_report',
-          entityId: staffId,
-          metadata: {
-            branch,
-            reportDate,
-            punchInTime,
-            punchOutTime,
-            totalHours,
-            status,
-            callsMade,
-            callsConnected,
-            appointmentsBooked,
-            convertedClients,
-            followUpsDue,
-            workSummary,
-            isHoliday,
-          },
+    const reportDateObj = parseUtcMidnight(reportDate);
+    const saved = await prisma.telecallerDailyReport.upsert({
+      where: {
+        businessId_telecallerId_reportDate: {
+          businessId: canonicalBizId,
+          telecallerId: staffId,
+          reportDate: reportDateObj,
         },
-      });
-    } catch {}
+      },
+      create: {
+        businessId: canonicalBizId,
+        telecallerId: staffId,
+        telecallerName: staffName,
+        branch,
+        reportDate: reportDateObj,
+        callsMade,
+        callsConnected,
+        interestedCount: appointmentsBooked,
+        callbackCount: followUpsDue,
+        closedCount: convertedClients,
+        notes: encodedNotes,
+      },
+      update: {
+        telecallerName: staffName,
+        branch,
+        callsMade,
+        callsConnected,
+        interestedCount: appointmentsBooked,
+        callbackCount: followUpsDue,
+        closedCount: convertedClients,
+        notes: encodedNotes,
+        updatedAt: new Date(),
+      },
+    });
 
     return NextResponse.json({
       success: true,
-      message: 'Daily report and attendance recorded successfully',
-      report: formattedReport,
+      message: 'Daily report persisted successfully.',
+      report: serializeReport(saved),
     });
-  } catch (err: any) {
-    console.error('Error in daily reports POST:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'POST /api/gentle-hair-wigs/daily-reports', 'Failed to save daily report.');
   }
 }

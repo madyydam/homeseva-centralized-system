@@ -30,6 +30,12 @@ RETENTION_DAYS="${RETENTION_DAYS:-7}"
 DATE_TAG=$(date +%Y%m%d_%H%M%S)
 FILENAME="homeseva_weekly_${DATE_TAG}.dump"
 FILEPATH="${BACKUP_DIR}/${FILENAME}"
+TMP_FILEPATH="${FILEPATH}.tmp"
+
+cleanup_tmp() {
+  rm -f "$TMP_FILEPATH"
+}
+trap cleanup_tmp EXIT
 
 echo "================================================================="
 echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Starting Weekly Sunday PostgreSQL Backup..."
@@ -39,9 +45,16 @@ echo "================================================================="
 mkdir -p "$BACKUP_DIR"
 
 # 2. Execute pg_dump via Docker container (preferred) or local pg_dump
-if docker ps --format '{{.Names}}' | grep -q "homeseva_postgres"; then
+# Note: Never pass -t to docker exec when redirecting binary pg_dump -Fc output (LF->CRLF corrupts archives).
+if docker ps --format '{{.Names}}' | grep -qx "homeseva_postgres"; then
   echo "Executing pg_dump inside homeseva_postgres container..."
-  docker exec -t homeseva_postgres pg_dump -U "$DB_USER" -Fc "$DB_NAME" > "$FILEPATH"
+  docker exec homeseva_postgres pg_dump -U "$DB_USER" -Fc "$DB_NAME" > "$TMP_FILEPATH"
+  if [ ! -s "$TMP_FILEPATH" ]; then
+    echo "[ERROR] Backup failed: output file is missing or empty."
+    exit 1
+  fi
+  echo "Verifying archive integrity with pg_restore --list..."
+  docker exec -i homeseva_postgres pg_restore --list < "$TMP_FILEPATH" > /dev/null
 elif [ -n "$DB_PASS" ]; then
   echo "Executing pg_dump via host connection..."
   PGPASSWORD="$DB_PASS" pg_dump \
@@ -49,22 +62,28 @@ elif [ -n "$DB_PASS" ]; then
     -p "$DB_PORT" \
     -U "$DB_USER" \
     -Fc \
-    -f "$FILEPATH" \
+    -f "$TMP_FILEPATH" \
     "$DB_NAME"
+  if [ ! -s "$TMP_FILEPATH" ]; then
+    echo "[ERROR] Backup failed: output file is missing or empty."
+    exit 1
+  fi
+  if ! command -v pg_restore &> /dev/null; then
+    echo "[ERROR] pg_restore is required to verify backup archive integrity."
+    exit 1
+  fi
+  echo "Verifying archive integrity with pg_restore --list..."
+  pg_restore --list "$TMP_FILEPATH" > /dev/null
 else
   echo "[ERROR] Neither 'homeseva_postgres' container nor POSTGRES_PASSWORD is available."
   exit 1
 fi
 
-# Verify dump was created and is non-empty
-if [ ! -s "$FILEPATH" ]; then
-  echo "[ERROR] Backup failed: output file is missing or empty."
-  rm -f "$FILEPATH"
-  exit 1
-fi
+mv -f "$TMP_FILEPATH" "$FILEPATH"
+trap - EXIT
 
 FILESIZE=$(du -sh "$FILEPATH" | cut -f1)
-echo "✅ Dump generated successfully: ${FILEPATH} (${FILESIZE})"
+echo "✅ Dump generated & integrity-verified: ${FILEPATH} (${FILESIZE})"
 
 # 3. Calculate SHA-256 Checksum for tamper/corruption verification
 sha256sum "$FILEPATH" > "${FILEPATH}.sha256"

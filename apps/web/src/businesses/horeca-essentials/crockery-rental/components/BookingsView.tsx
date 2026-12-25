@@ -39,7 +39,12 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
   const { bookings, role, profile, updateBooking } = useInventory();
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [detailBooking, setDetailBooking] = useState<Booking | null>(initialSelectedBooking || null);
+  const [detailBookingId, setDetailBookingId] = useState<string | null>(initialSelectedBooking?.id || null);
+  const detailBooking = useMemo(
+    () => (detailBookingId ? bookings.find((b) => b.id === detailBookingId) || null : null),
+    [detailBookingId, bookings]
+  );
+  const setDetailBooking = (b: Booking | null) => setDetailBookingId(b ? b.id : null);
 
   const statuses = useMemo(() => {
     let conf = 0;
@@ -260,7 +265,7 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
                   {/* Right Column: Workflow Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-0">
                     {/* Dispatch CTA */}
-                    {b.status === 'Confirmed' && (
+                    {b.status === 'Confirmed' && role !== 'accountant' && (
                       <button
                         onClick={() => onDispatch(b)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 transition"
@@ -271,7 +276,7 @@ export const BookingsView: React.FC<BookingsViewProps> = ({
                     )}
 
                     {/* Return CTA */}
-                    {(b.status === 'Dispatched' || b.status === 'Overdue') && (
+                    {(b.status === 'Dispatched' || b.status === 'Overdue') && role !== 'accountant' && (
                       <button
                         onClick={() => onReturn(b)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 transition"

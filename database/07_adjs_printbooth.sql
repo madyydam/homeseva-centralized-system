@@ -23,8 +23,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -45,6 +43,7 @@ END $$;
 -- 4. PRINTBOOTH OPERATIONAL TABLES
 CREATE TABLE IF NOT EXISTS public.printbooth_daily_reports (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000007',
   member_id TEXT NOT NULL,
   member_name TEXT NOT NULL,
   report_date DATE NOT NULL,
@@ -60,7 +59,7 @@ CREATE TABLE IF NOT EXISTS public.printbooth_daily_reports (
 
 CREATE TABLE IF NOT EXISTS public.printbooth_leave_applications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'adjs',
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000007',
   member_id TEXT NOT NULL,
   member_name TEXT NOT NULL,
   member_role TEXT NOT NULL DEFAULT 'Coldcaller',
@@ -75,7 +74,7 @@ CREATE TABLE IF NOT EXISTS public.printbooth_leave_applications (
 
 CREATE TABLE IF NOT EXISTS public.printbooth_crm_leads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'adjs',
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000007',
   telecaller_id TEXT,
   telecaller_name TEXT,
   telecaller_email TEXT,
@@ -100,7 +99,7 @@ CREATE TABLE IF NOT EXISTS public.printbooth_crm_leads (
 
 CREATE TABLE IF NOT EXISTS public.printbooth_machine_orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'adjs',
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000007',
   order_number TEXT NOT NULL,
   merchant_name TEXT NOT NULL,
   phone TEXT NOT NULL,
@@ -119,7 +118,7 @@ CREATE TABLE IF NOT EXISTS public.printbooth_machine_orders (
 
 CREATE TABLE IF NOT EXISTS public.printbooth_support_tickets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL DEFAULT 'adjs',
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000007',
   ticket_number TEXT NOT NULL,
   merchant_name TEXT NOT NULL,
   phone TEXT NOT NULL,

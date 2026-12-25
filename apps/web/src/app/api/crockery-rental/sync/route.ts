@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma, resolveBusinessId } from '@homeseva/db';
 import { getCurrentSuperAdminSession, getCurrentStaffSession } from '@/lib/authSession';
+import { serverErrorResponse } from '@/lib/apiSecurity';
 import {
   Item,
   Customer,
@@ -19,36 +20,92 @@ import { initialBusinessProfile } from '@/businesses/horeca-essentials/crockery-
 
 export const dynamic = 'force-dynamic';
 
-async function isAuthorized(): Promise<boolean> {
-  const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+type CrockeryCanonicalRole = 'owner' | 'manager' | 'accountant' | 'godown';
 
-  const staffSession = await getCurrentStaffSession();
-  if (!staffSession) return false;
-
-  // Crockery Rental access strictly limited to crockery-rental vertical members
-  if (
-    staffSession.businessSlug === 'crockery-rental' ||
-    (staffSession.businessSlug === 'horeca-essentials' && staffSession.subcompanySlug === 'crockery-rental')
-  ) {
-    return true;
+function normalizeServerCrockeryRole(rawRole?: string | null, isSuperAdmin = false): CrockeryCanonicalRole {
+  if (isSuperAdmin) return 'owner';
+  const r = String(rawRole || '').trim().toLowerCase();
+  if (!r) return 'godown'; // Fail closed (B46)
+  if (r.includes('super admin') || r.includes('super_admin') || r === 'owner' || r.startsWith('owner ')) {
+    return 'owner';
   }
-
-  return false;
+  if (r.includes('manager') || r === 'admin' || r.includes('director')) {
+    return 'manager';
+  }
+  if (r.includes('billing') || r.includes('account') || r.includes('finance') || r.includes('invoic')) {
+    return 'accountant';
+  }
+  // Fail closed to godown (lowest privilege operational role)
+  return 'godown';
 }
 
-async function isManagerOrOwnerAuthorized(): Promise<boolean> {
+const ACTION_ALLOWED_ROLES: Record<string, CrockeryCanonicalRole[]> = {
+  upsert_item: ['owner', 'manager', 'godown'],
+  upsert_item_with_movement: ['owner', 'manager', 'godown'],
+  delete_item: ['owner', 'manager'],
+  batch_stock_import: ['owner', 'manager', 'godown'],
+  upsert_customer: ['owner', 'manager', 'accountant'],
+  delete_customer: ['owner', 'manager'],
+  upsert_customer_rates: ['owner', 'manager'],
+  upsert_booking: ['owner', 'manager', 'accountant', 'godown'],
+  dispatch_booking: ['owner', 'manager', 'godown'],
+  return_booking: ['owner', 'manager', 'godown'],
+  upsert_invoice: ['owner', 'manager', 'accountant'],
+  delete_invoice: ['owner', 'manager'],
+  record_payment: ['owner', 'manager', 'accountant'],
+  add_stock_movement: ['owner', 'manager', 'godown'],
+  update_profile: ['owner'],
+  bulk_sync: ['owner', 'manager'],
+  next_sequence: ['owner', 'manager', 'accountant', 'godown'],
+};
+
+async function getCrockeryActor(): Promise<{
+  authorized: boolean;
+  isSuperAdmin: boolean;
+  role: CrockeryCanonicalRole;
+  rawRole: string;
+  actorName: string;
+}> {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return true;
+  if (saSession?.isSuperAdmin) {
+    return {
+      authorized: true,
+      isSuperAdmin: true,
+      role: 'owner',
+      rawRole: 'Super Admin',
+      actorName: saSession.username || 'Super Admin',
+    };
+  }
 
   const staffSession = await getCurrentStaffSession();
-  if (!staffSession) return false;
+  if (!staffSession) {
+    return { authorized: false, isSuperAdmin: false, role: 'godown', rawRole: '', actorName: '' };
+  }
 
   const inVertical =
     staffSession.businessSlug === 'crockery-rental' ||
     (staffSession.businessSlug === 'horeca-essentials' && staffSession.subcompanySlug === 'crockery-rental');
 
-  return inVertical && canManagerOrOwnerAccess(staffSession.role);
+  if (!inVertical) {
+    return { authorized: false, isSuperAdmin: false, role: 'godown', rawRole: '', actorName: '' };
+  }
+
+  return {
+    authorized: true,
+    isSuperAdmin: false,
+    role: normalizeServerCrockeryRole(staffSession.role, false),
+    rawRole: staffSession.role || '',
+    actorName: staffSession.memberName || staffSession.username || 'Staff',
+  };
+}
+
+async function isAuthorized(): Promise<boolean> {
+  return (await getCrockeryActor()).authorized;
+}
+
+async function isManagerOrOwnerAuthorized(): Promise<boolean> {
+  const actor = await getCrockeryActor();
+  return actor.authorized && (actor.isSuperAdmin || canManagerOrOwnerAccess(actor.rawRole));
 }
 
 // Helper to format DB item to frontend Item
@@ -178,10 +235,10 @@ function formatInvoice(row: any): Invoice {
     description: l.description,
     particulars: l.particulars || undefined,
     hsn_sac: l.hsnSac || '997319',
-    quantity: l.quantity ?? 1,
+    quantity: Number(l.quantity ?? 1),
     rate: Number(l.rate) || 0,
     per: l.per || 'Nos',
-    days: l.days ?? 1,
+    days: Number(l.days ?? 1),
     amount: Number(l.amount) || 0,
     type: l.type ?? 'rent',
   }));
@@ -193,6 +250,7 @@ function formatInvoice(row: any): Invoice {
     financial_year: row.financialYear ?? '2026-27',
     booking_id: row.bookingId || `direct-${row.id}`,
     booking_number: row.bookingNumber || 'DIRECT',
+    customer_id: row.customerId || undefined,
     customer_name: row.customerName,
     customer_phone: row.customerPhone,
     customer_address: row.customerAddress,
@@ -231,6 +289,7 @@ function formatPayment(row: any): Payment {
     id: row.id,
     booking_id: row.bookingId || `direct-${row.id}`,
     booking_number: row.bookingNumber || 'DIRECT',
+    invoice_id: row.invoiceId || undefined,
     customer_id: row.customerId || '',
     customer_name: row.customerName,
     amount: Number(row.amount) || 0,
@@ -281,13 +340,13 @@ function formatProfile(row: any): BusinessProfile {
     default_prep_days: row.defaultPrepDays ?? 0,
     return_buffer_days: row.returnBufferDays ?? 1,
     cleaning_stage_enabled: row.cleaningStageEnabled ?? true,
-    late_fee_multiplier: Number(row.lateFeeMultiplier) || 1.0,
-    min_advance_percent: Number(row.minAdvancePercent) || 25,
+    late_fee_multiplier: row.lateFeeMultiplier !== null && row.lateFeeMultiplier !== undefined && Number.isFinite(Number(row.lateFeeMultiplier)) ? Number(row.lateFeeMultiplier) : 1.0,
+    min_advance_percent: row.minAdvancePercent !== null && row.minAdvancePercent !== undefined && Number.isFinite(Number(row.minAdvancePercent)) ? Number(row.minAdvancePercent) : 25,
   };
 }
 
 // GET: Authoritative fetch from PostgreSQL
-export async function GET() {
+export async function GET(req: NextRequest) {
   if (!(await isAuthorized())) {
     return NextResponse.json(
       { success: false, error: 'Unauthorized: Active Crockery Rental session required' },
@@ -296,7 +355,14 @@ export async function GET() {
   }
 
   try {
+    const { searchParams } = new URL(req.url);
+    const ledgerLimit = Math.min(2000, Math.max(100, Number(searchParams.get('ledgerLimit')) || 500));
+    const ledgerOffset = Math.max(0, Number(searchParams.get('ledgerOffset')) || 0);
+
     const canonicalBizId = await resolveBusinessId('horeca-essentials');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business workspace unavailable' }, { status: 404 });
+    }
     const bizWhere = { in: [canonicalBizId, 'crockery-rental', 'horeca-essentials', '2'] };
 
     const [
@@ -305,6 +371,7 @@ export async function GET() {
       dbCustomerRates,
       dbBookings,
       dbLedger,
+      ledgerTotal,
       dbInvoices,
       dbPayments,
       dbPackages,
@@ -329,7 +396,11 @@ export async function GET() {
       prisma.crockeryStockMovement.findMany({
         where: { businessId: bizWhere },
         orderBy: { createdAt: 'desc' },
-        take: 500,
+        skip: ledgerOffset,
+        take: ledgerLimit,
+      }),
+      prisma.crockeryStockMovement.count({
+        where: { businessId: bizWhere },
       }),
       prisma.crockeryInvoice.findMany({
         where: { businessId: bizWhere },
@@ -357,18 +428,16 @@ export async function GET() {
         customerRates: dbCustomerRates.map(formatCustomerRate),
         bookings: dbBookings.map(formatBooking),
         ledger: dbLedger.map(formatStockMovement),
+        ledgerTotal,
+        ledgerTruncated: ledgerOffset + dbLedger.length < ledgerTotal,
         invoices: dbInvoices.map(formatInvoice),
         payments: dbPayments.map(formatPayment),
         packages: dbPackages.map(formatPackage),
         profile: formatProfile(dbProfile),
       },
     });
-  } catch (err: any) {
-    console.error('Error in GET /api/crockery-rental/sync:', err);
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Failed to fetch from PostgreSQL' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'GET /api/crockery-rental/sync', 'Failed to fetch from PostgreSQL.');
   }
 }
 
@@ -464,7 +533,7 @@ function buildItemUpsertData(item: any, canonicalBizId: string) {
       writtenOff,
       active,
       image,
-      lowStockThreshold: item.low_stock_threshold === undefined ? undefined : (item.low_stock_threshold ?? null),
+      ...(item.low_stock_threshold === undefined ? {} : { lowStockThreshold }),
     },
   };
 }
@@ -556,9 +625,91 @@ async function runInChunks<T>(items: T[], chunkSize: number, worker: (item: T) =
   }
 }
 
+function buildBookingUpsertData(booking: any, canonicalBizId: string) {
+  if (!booking || typeof booking !== 'object') {
+    return { ok: false as const, error: 'Invalid booking payload' };
+  }
+  const id = typeof booking.id === 'string' ? booking.id.trim() : '';
+  const bookingNumber = typeof booking.booking_number === 'string' ? booking.booking_number.trim() : '';
+  const customerName = typeof booking.customer_name === 'string' ? booking.customer_name.trim() : '';
+  if (!id || !bookingNumber || !customerName) {
+    return { ok: false as const, error: 'Booking id, booking_number, and customer_name are required.' };
+  }
+  if (!Array.isArray(booking.items)) {
+    return { ok: false as const, error: 'Booking items must be an array.' };
+  }
+
+  const transportCharge = parseFiniteNonNegNum(booking.transport_charge, 0);
+  const discount = parseFiniteNonNegNum(booking.discount, 0);
+  const advancePaid = parseFiniteNonNegNum(booking.advance_paid, 0);
+  const securityDeposit = parseFiniteNonNegNum(booking.security_deposit, 0);
+  const damageCharge = parseFiniteNonNegNum(booking.damage_charge, 0);
+  const lateFee = parseFiniteNonNegNum(booking.late_fee, 0);
+  if (
+    transportCharge === null ||
+    discount === null ||
+    advancePaid === null ||
+    securityDeposit === null ||
+    damageCharge === null ||
+    lateFee === null
+  ) {
+    return { ok: false as const, error: 'Booking monetary amounts must be valid non-negative numbers.' };
+  }
+
+  const parseOptDate = (val: unknown) => {
+    if (!val) return null;
+    const d = new Date(String(val));
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+
+  return {
+    ok: true as const,
+    id,
+    data: {
+      bookingNumber,
+      customerId: booking.customer_id || null,
+      customerName,
+      customerPhone: String(booking.customer_phone || ''),
+      customerAddress: String(booking.customer_address || ''),
+      eventType: String(booking.event_type || 'Wedding'),
+      eventDate: String(booking.event_date || ''),
+      deliveryDate: String(booking.delivery_date || ''),
+      expectedReturnDate: String(booking.expected_return_date || ''),
+      actualReturnDate: booking.actual_return_date ? String(booking.actual_return_date) : null,
+      venueName: String(booking.venue_name || ''),
+      venueAddress: String(booking.venue_address || ''),
+      contactPerson: booking.contact_person ? String(booking.contact_person) : null,
+      status: String(booking.status || 'Quotation'),
+      transportCharge,
+      discount,
+      advancePaid,
+      securityDeposit,
+      damageCharge,
+      lateFee,
+      notes: booking.notes ? String(booking.notes) : null,
+      dispatchedAt: parseOptDate(booking.dispatched_at),
+      returnedAt: parseOptDate(booking.returned_at),
+      dispatchedBy: booking.dispatched_by ? String(booking.dispatched_by) : null,
+      vehicleDetails: booking.vehicle_details ? String(booking.vehicle_details) : null,
+      signatureDispatch: booking.signature_dispatch ? String(booking.signature_dispatch) : null,
+      signatureReturn: booking.signature_return ? String(booking.signature_return) : null,
+    },
+    businessId: canonicalBizId,
+    items: booking.items,
+  };
+}
+
+const ALLOWED_BIZ_ALIASES = (canonicalBizId: string) => [canonicalBizId, 'crockery-rental', 'horeca-essentials', '2'];
+
+function assertOwned(existing: { businessId: string } | null | undefined, canonicalBizId: string): boolean {
+  if (!existing) return true;
+  return ALLOWED_BIZ_ALIASES(canonicalBizId).includes(existing.businessId);
+}
+
 // POST: Direct mutations into PostgreSQL
 export async function POST(req: NextRequest) {
-  if (!(await isAuthorized())) {
+  const actor = await getCrockeryActor();
+  if (!actor.authorized) {
     return NextResponse.json(
       { success: false, error: 'Unauthorized: Active Crockery Rental session required' },
       { status: 401 }
@@ -567,7 +718,10 @@ export async function POST(req: NextRequest) {
 
   try {
     const canonicalBizId = await resolveBusinessId('horeca-essentials');
-    const bizWhere = { in: [canonicalBizId, 'crockery-rental', 'horeca-essentials', '2'] };
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business workspace unavailable' }, { status: 404 });
+    }
+    const bizWhere = { in: ALLOWED_BIZ_ALIASES(canonicalBizId) };
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || typeof body.action !== 'string' || !body.action.trim()) {
       return NextResponse.json({ success: false, error: 'Missing or invalid action' }, { status: 400 });
@@ -577,17 +731,51 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Missing or invalid payload' }, { status: 400 });
     }
 
+    // Explicit default-deny RBAC action matrix (B03, B37)
+    const allowedRoles = ACTION_ALLOWED_ROLES[action];
+    if (!allowedRoles) {
+      return NextResponse.json({ success: false, error: 'Unknown action' }, { status: 400 });
+    }
+    if (!actor.isSuperAdmin && !allowedRoles.includes(actor.role)) {
+      return NextResponse.json(
+        { success: false, error: `Forbidden: Role "${actor.rawRole || actor.role}" cannot perform "${action}".` },
+        { status: 403 }
+      );
+    }
+
     switch (action) {
+      // 0. Atomic server-side sequence generator per firm+FY+kind (B55)
+      case 'next_sequence': {
+        const scopeKey = typeof payload.scopeKey === 'string' ? payload.scopeKey.trim().slice(0, 80) : '';
+        if (!scopeKey) {
+          return NextResponse.json({ success: false, error: 'scopeKey is required' }, { status: 400 });
+        }
+        const rows = await prisma.$queryRaw<Array<{ last_value: number }>>`
+          INSERT INTO public.crockery_sequences (business_id, scope_key, last_value, updated_at)
+          VALUES (${canonicalBizId}, ${scopeKey}, 1, NOW())
+          ON CONFLICT (business_id, scope_key) DO UPDATE SET
+            last_value = public.crockery_sequences.last_value + 1,
+            updated_at = NOW()
+          RETURNING last_value;
+        `;
+        const nextVal = rows[0]?.last_value ?? 1;
+        return NextResponse.json({ success: true, value: nextVal });
+      }
+
       // 1. Upsert / Add Item
       case 'upsert_item': {
         const built = buildItemUpsertData(payload, canonicalBizId);
         if (!built.ok) {
           return NextResponse.json({ success: false, error: built.error }, { status: 400 });
         }
-        const saved = await prisma.crockeryItem.upsert({
-          where: { id: built.id },
-          create: built.create,
-          update: built.update,
+        const saved = await prisma.$transaction(async (tx) => {
+          const existing = await tx.crockeryItem.findUnique({ where: { id: built.id }, select: { businessId: true } });
+          if (!assertOwned(existing, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+          return tx.crockeryItem.upsert({
+            where: { id: built.id },
+            create: built.create,
+            update: built.update,
+          });
         });
         return NextResponse.json({ success: true, item: formatItem(saved) });
       }
@@ -605,6 +793,8 @@ export async function POST(req: NextRequest) {
         }
 
         const result = await prisma.$transaction(async (tx) => {
+          const existingItem = await tx.crockeryItem.findUnique({ where: { id: builtItem.id }, select: { businessId: true } });
+          if (!assertOwned(existingItem, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
           const savedItem = await tx.crockeryItem.upsert({
             where: { id: builtItem.id },
             create: builtItem.create,
@@ -612,6 +802,8 @@ export async function POST(req: NextRequest) {
           });
           let savedMovement: any = null;
           if (builtMovement && builtMovement.ok) {
+            const existingMov = await tx.crockeryStockMovement.findUnique({ where: { id: builtMovement.id }, select: { businessId: true } });
+            if (!assertOwned(existingMov, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
             savedMovement = await tx.crockeryStockMovement.upsert({
               where: { id: builtMovement.id },
               create: builtMovement.data,
@@ -628,7 +820,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // 1b. Delete Item (FK-safe: blocks if referenced by bookings, cleans up ledger movements in transaction)
+      // 1b. Delete Item (Owner/Manager only via matrix, FK-safe)
       case 'delete_item': {
         const id = typeof payload.id === 'string' ? payload.id.trim() : '';
         if (!id) {
@@ -644,21 +836,18 @@ export async function POST(req: NextRequest) {
         }
 
         const bookingRefCount = await prisma.crockeryBookingItem.count({
-          where: { itemId: id },
+          where: { itemId: id, businessId: bizWhere },
         });
         if (bookingRefCount > 0) {
           return NextResponse.json(
-            {
-              success: false,
-              error: 'Cannot delete this item because it is referenced in existing bookings.',
-            },
+            { success: false, error: 'Cannot delete this item because it is referenced in existing bookings.' },
             { status: 409 }
           );
         }
 
         await prisma.$transaction(async (tx) => {
           await tx.crockeryStockMovement.deleteMany({
-            where: { itemId: id },
+            where: { itemId: id, businessId: bizWhere },
           });
           await tx.crockeryItem.deleteMany({
             where: { id, businessId: bizWhere },
@@ -668,7 +857,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, deletedId: id });
       }
 
-      // 1c. Batch Stock Import (Transactional: upserts items first, then records movements)
+      // 1c. Batch Stock Import (Transactional + conservation checks — B03, B36)
       case 'batch_stock_import': {
         const rawItems = Array.isArray(payload.items) ? payload.items : [];
         const rawMovements = Array.isArray(payload.movements) ? payload.movements : [];
@@ -685,6 +874,16 @@ export async function POST(req: NextRequest) {
           if (!built.ok) {
             return NextResponse.json({ success: false, error: built.error }, { status: 400 });
           }
+          const sum = built.create.inGodown + built.create.outOnRent + built.create.inCleaning + built.create.writtenOff;
+          if (sum !== built.create.totalQuantity) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Stock conservation failed for "${built.create.name}": buckets sum (${sum}) != total_quantity (${built.create.totalQuantity}).`,
+              },
+              { status: 400 }
+            );
+          }
           builtItems.push(built);
         }
 
@@ -699,6 +898,11 @@ export async function POST(req: NextRequest) {
 
         await prisma.$transaction(
           async (tx) => {
+            const itemIds = builtItems.map((bi) => bi.id);
+            if (itemIds.length > 0) {
+              const existingItems = await tx.crockeryItem.findMany({ where: { id: { in: itemIds } }, select: { id: true, businessId: true } });
+              if (existingItems.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+            }
             await runInChunks(builtItems, 20, (bi) =>
               tx.crockeryItem.upsert({
                 where: { id: bi.id },
@@ -706,6 +910,11 @@ export async function POST(req: NextRequest) {
                 update: bi.update,
               })
             );
+            const movIds = builtMovements.map((bm) => bm.id);
+            if (movIds.length > 0) {
+              const existingMovs = await tx.crockeryStockMovement.findMany({ where: { id: { in: movIds } }, select: { id: true, businessId: true } });
+              if (existingMovs.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+            }
             await runInChunks(builtMovements, 20, (bm) =>
               tx.crockeryStockMovement.upsert({
                 where: { id: bm.id },
@@ -734,23 +943,20 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        const saved = await prisma.crockeryCustomer.upsert({
-          where: { id: builtCust.id },
-          create: builtCust.create,
-          update: builtCust.update,
+        const saved = await prisma.$transaction(async (tx) => {
+          const existing = await tx.crockeryCustomer.findUnique({ where: { id: builtCust.id }, select: { businessId: true } });
+          if (!assertOwned(existing, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+          return tx.crockeryCustomer.upsert({
+            where: { id: builtCust.id },
+            create: builtCust.create,
+            update: builtCust.update,
+          });
         });
         return NextResponse.json({ success: true, customer: formatCustomer(saved) });
       }
 
-      // 2a. Delete Customer (Owner & Manager only, FK-safe: blocks if referenced in bookings)
+      // 2a. Delete Customer
       case 'delete_customer': {
-        if (!(await isManagerOrOwnerAuthorized())) {
-          return NextResponse.json(
-            { success: false, error: 'Only Owner or Manager can delete customers.' },
-            { status: 403 }
-          );
-        }
-
         const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
         if (!id) {
           return NextResponse.json({ success: false, error: 'Missing customer id' }, { status: 400 });
@@ -765,21 +971,18 @@ export async function POST(req: NextRequest) {
         }
 
         const bookingRefCount = await prisma.crockeryBooking.count({
-          where: { customerId: id },
+          where: { customerId: id, businessId: bizWhere },
         });
         if (bookingRefCount > 0) {
           return NextResponse.json(
-            {
-              success: false,
-              error: 'Cannot delete this customer because they have existing bookings.',
-            },
+            { success: false, error: 'Cannot delete this customer because they have existing bookings.' },
             { status: 409 }
           );
         }
 
         await prisma.$transaction(async (tx) => {
           await tx.crockeryCustomerRate.deleteMany({
-            where: { customerId: id },
+            where: { customerId: id, businessId: bizWhere },
           });
           await tx.crockeryCustomer.deleteMany({
             where: { id, businessId: bizWhere },
@@ -789,35 +992,22 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, deletedId: id });
       }
 
-      // 2b. Upsert Customer-Wise Rate Card (Owner & Manager only)
+      // 2b. Upsert Customer-Wise Rate Card
       case 'upsert_customer_rates': {
-        if (!(await isManagerOrOwnerAuthorized())) {
-          return NextResponse.json(
-            { success: false, error: 'Only Owner or Manager can edit customer rate cards.' },
-            { status: 403 }
-          );
-        }
-
         const customerId = typeof payload?.customerId === 'string' ? payload.customerId.trim() : '';
         const mode: 'replace' | 'merge' = payload?.mode === 'merge' ? 'merge' : 'replace';
         const rawRates = Array.isArray(payload?.rates) ? payload.rates : [];
 
         if (!customerId) {
-          return NextResponse.json(
-            { success: false, error: 'customerId is required' },
-            { status: 400 }
-          );
+          return NextResponse.json({ success: false, error: 'customerId is required' }, { status: 400 });
         }
 
         const existingCustomer = await prisma.crockeryCustomer.findFirst({
-          where: { id: customerId, businessId: { in: [canonicalBizId, 'crockery-rental', 'horeca-essentials', '2'] } },
+          where: { id: customerId, businessId: bizWhere },
           select: { id: true },
         });
         if (!existingCustomer) {
-          return NextResponse.json(
-            { success: false, error: 'Customer not found for this business.' },
-            { status: 404 }
-          );
+          return NextResponse.json({ success: false, error: 'Customer not found for this business.' }, { status: 404 });
         }
 
         const cleanMap = new Map<string, number>();
@@ -838,25 +1028,16 @@ export async function POST(req: NextRequest) {
         const savedRates = await prisma.$transaction(
           async (tx) => {
             if (mode === 'replace') {
-              if (itemIds.length === 0) {
-                await tx.crockeryCustomerRate.deleteMany({
-                  where: { customerId },
-                });
-              } else {
-                await tx.crockeryCustomerRate.deleteMany({
-                  where: { customerId, itemId: { notIn: itemIds } },
-                });
-              }
+              await tx.crockeryCustomerRate.deleteMany({
+                where: itemIds.length === 0
+                  ? { customerId, businessId: bizWhere }
+                  : { customerId, businessId: bizWhere, itemId: { notIn: itemIds } },
+              });
             }
 
             await runInChunks(rateEntries, 25, ([itemId, rate]) =>
               tx.crockeryCustomerRate.upsert({
-                where: {
-                  customerItemRateUnique: {
-                    customerId,
-                    itemId,
-                  },
-                },
+                where: { customerItemRateUnique: { customerId, itemId } },
                 create: {
                   id: `rate-${customerId}-${itemId}`,
                   businessId: canonicalBizId,
@@ -864,118 +1045,64 @@ export async function POST(req: NextRequest) {
                   itemId,
                   rate,
                 },
-                update: {
-                  rate,
-                },
+                update: { rate },
               })
             );
 
-            return tx.crockeryCustomerRate.findMany({
-              where: { customerId },
-            });
+            return tx.crockeryCustomerRate.findMany({ where: { customerId, businessId: bizWhere } });
           },
           { maxWait: 5000, timeout: 20000 }
         );
 
-        return NextResponse.json({
-          success: true,
-          customerRates: savedRates.map(formatCustomerRate),
-        });
+        return NextResponse.json({ success: true, customerRates: savedRates.map(formatCustomerRate) });
       }
 
-      // 3. Upsert Booking (including line items atomically)
+      // 3. Upsert Booking (validated + includes customerId on update + tenant check — B36, B49)
       case 'upsert_booking': {
-        const booking: Booking = payload;
+        const builtBooking = buildBookingUpsertData(payload, canonicalBizId);
+        if (!builtBooking.ok) {
+          return NextResponse.json({ success: false, error: builtBooking.error }, { status: 400 });
+        }
 
         const savedBooking = await prisma.$transaction(async (tx) => {
+          const existing = await tx.crockeryBooking.findUnique({ where: { id: builtBooking.id }, select: { businessId: true } });
+          if (!assertOwned(existing, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+
           const b = await tx.crockeryBooking.upsert({
-            where: { id: booking.id },
+            where: { id: builtBooking.id },
             create: {
-              id: booking.id,
+              id: builtBooking.id,
               businessId: canonicalBizId,
-              bookingNumber: booking.booking_number,
-              customerId: booking.customer_id || null,
-              customerName: booking.customer_name,
-              customerPhone: booking.customer_phone || '',
-              customerAddress: booking.customer_address || '',
-              eventType: booking.event_type,
-              eventDate: booking.event_date,
-              deliveryDate: booking.delivery_date,
-              expectedReturnDate: booking.expected_return_date,
-              actualReturnDate: booking.actual_return_date || null,
-              venueName: booking.venue_name,
-              venueAddress: booking.venue_address || '',
-              contactPerson: booking.contact_person || null,
-              status: booking.status,
-              transportCharge: booking.transport_charge || 0,
-              discount: booking.discount || 0,
-              advancePaid: booking.advance_paid || 0,
-              securityDeposit: booking.security_deposit || 0,
-              damageCharge: booking.damage_charge || 0,
-              lateFee: booking.late_fee || 0,
-              notes: booking.notes || null,
-              dispatchedAt: booking.dispatched_at ? new Date(booking.dispatched_at) : null,
-              returnedAt: booking.returned_at ? new Date(booking.returned_at) : null,
-              dispatchedBy: booking.dispatched_by || null,
-              vehicleDetails: booking.vehicle_details || null,
-              signatureDispatch: booking.signature_dispatch || null,
-              signatureReturn: booking.signature_return || null,
+              ...builtBooking.data,
             },
-            update: {
-              customerName: booking.customer_name,
-              customerPhone: booking.customer_phone || '',
-              customerAddress: booking.customer_address || '',
-              eventType: booking.event_type,
-              eventDate: booking.event_date,
-              deliveryDate: booking.delivery_date,
-              expectedReturnDate: booking.expected_return_date,
-              actualReturnDate: booking.actual_return_date || null,
-              venueName: booking.venue_name,
-              venueAddress: booking.venue_address || '',
-              contactPerson: booking.contact_person || null,
-              status: booking.status,
-              transportCharge: booking.transport_charge,
-              discount: booking.discount,
-              advancePaid: booking.advance_paid,
-              securityDeposit: booking.security_deposit,
-              damageCharge: booking.damage_charge,
-              lateFee: booking.late_fee,
-              notes: booking.notes || null,
-              dispatchedAt: booking.dispatched_at ? new Date(booking.dispatched_at) : null,
-              returnedAt: booking.returned_at ? new Date(booking.returned_at) : null,
-              dispatchedBy: booking.dispatched_by || null,
-              vehicleDetails: booking.vehicle_details || null,
-              signatureDispatch: booking.signature_dispatch || null,
-              signatureReturn: booking.signature_return || null,
-            },
+            update: builtBooking.data,
           });
 
-          // Sync booking items: delete existing lines and re-insert atomically
           await tx.crockeryBookingItem.deleteMany({
-            where: { bookingId: booking.id },
+            where: { bookingId: builtBooking.id, businessId: bizWhere },
           });
 
-          if (Array.isArray(booking.items) && booking.items.length > 0) {
+          if (builtBooking.items.length > 0) {
             await tx.crockeryBookingItem.createMany({
-              data: booking.items.map((bi, idx) => {
-                const isCustomLine = Boolean(bi.is_custom || !bi.item_id || bi.item_id.startsWith('custom-'));
+              data: builtBooking.items.map((bi: any, idx: number) => {
+                const isCustomLine = Boolean(bi.is_custom || !bi.item_id || String(bi.item_id).startsWith('custom-'));
                 return {
-                  id: bi.id || `${booking.id}-${isCustomLine ? `custom-${idx}` : bi.item_id}`,
+                  id: bi.id || `${builtBooking.id}-${isCustomLine ? `custom-${idx}` : bi.item_id}`,
                   businessId: canonicalBizId,
-                  bookingId: booking.id,
-                  itemId: isCustomLine ? null : bi.item_id,
-                  itemName: bi.item_name,
-                category: bi.category,
-                packSize: bi.pack_size || 1,
-                quantity: bi.quantity || 1,
-                dispatchedQuantity: bi.dispatched_quantity || 0,
-                returnedGood: bi.returned_good || 0,
-                returnedBroken: bi.returned_broken || 0,
-                returnedMissing: bi.returned_missing || 0,
-                rateSnapshot: bi.rate_snapshot || 0,
-                rentBasis: bi.rent_basis || 'per_day',
-                replacementCostSnapshot: bi.replacement_cost_snapshot || 0,
-                damageGrade: bi.damage_grade || null,
+                  bookingId: builtBooking.id,
+                  itemId: isCustomLine ? null : String(bi.item_id),
+                  itemName: String(bi.item_name || 'Item'),
+                  category: String(bi.category || 'other'),
+                  packSize: Math.max(1, Math.floor(Number(bi.pack_size) || 1)),
+                  quantity: Math.max(0, Math.floor(Number(bi.quantity) || 0)),
+                  dispatchedQuantity: Math.max(0, Math.floor(Number(bi.dispatched_quantity) || 0)),
+                  returnedGood: Math.max(0, Math.floor(Number(bi.returned_good) || 0)),
+                  returnedBroken: Math.max(0, Math.floor(Number(bi.returned_broken) || 0)),
+                  returnedMissing: Math.max(0, Math.floor(Number(bi.returned_missing) || 0)),
+                  rateSnapshot: Math.max(0, Number(bi.rate_snapshot) || 0),
+                  rentBasis: bi.rent_basis === 'per_event' ? 'per_event' : 'per_day',
+                  replacementCostSnapshot: Math.max(0, Number(bi.replacement_cost_snapshot) || 0),
+                  damageGrade: bi.damage_grade || null,
                 };
               }),
             });
@@ -987,7 +1114,213 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, bookingId: savedBooking.id });
       }
 
-      // 4. Upsert Invoice (including invoice lines atomically)
+      // 3a. Atomic Dispatch Booking (status guard + stock availability check — B47)
+      case 'dispatch_booking': {
+        const bookingId = typeof payload.bookingId === 'string' ? payload.bookingId.trim() : '';
+        const lines: Array<{ bookingItemId: string; dispatchQty: number }> = Array.isArray(payload.lines) ? payload.lines : [];
+        const vehicleDetails = typeof payload.vehicleDetails === 'string' ? payload.vehicleDetails.trim() : '';
+        const signatureDispatch = typeof payload.signatureDispatch === 'string' ? payload.signatureDispatch : null;
+        if (!bookingId || lines.length === 0) {
+          return NextResponse.json({ success: false, error: 'bookingId and lines are required.' }, { status: 400 });
+        }
+
+        const result = await prisma.$transaction(async (tx) => {
+          const booking = await tx.crockeryBooking.findFirst({
+            where: { id: bookingId, businessId: bizWhere },
+            include: { items: true },
+          });
+          if (!booking) throw new Error('BOOKING_NOT_FOUND');
+          if (booking.status !== 'Confirmed' && booking.status !== 'Quotation' && booking.status !== 'Enquiry') {
+            throw new Error(`INVALID_STATUS:Cannot dispatch booking in status "${booking.status}".`);
+          }
+
+          for (const line of lines) {
+            const qty = Math.floor(Number(line.dispatchQty));
+            if (!Number.isFinite(qty) || qty < 0) throw new Error('INVALID_QTY:Dispatch quantity must be a non-negative integer.');
+            const bi = booking.items.find((x) => x.id === line.bookingItemId);
+            if (!bi) throw new Error(`LINE_NOT_FOUND:${line.bookingItemId}`);
+
+            if (bi.itemId && qty > 0) {
+              const dec = await tx.crockeryItem.updateMany({
+                where: { id: bi.itemId, businessId: bizWhere, inGodown: { gte: qty } },
+                data: { inGodown: { decrement: qty }, outOnRent: { increment: qty } },
+              });
+              if (dec.count === 0) {
+                throw new Error(`INSUFFICIENT_STOCK:${bi.itemName}`);
+              }
+              await tx.crockeryStockMovement.create({
+                data: {
+                  id: `mov-${crypto.randomUUID()}`,
+                  businessId: canonicalBizId,
+                  itemId: bi.itemId,
+                  itemName: bi.itemName,
+                  type: 'DISPATCH',
+                  quantity: qty,
+                  bucketFrom: 'in_godown',
+                  bucketTo: 'out_on_rent',
+                  bookingId: booking.id,
+                  bookingNumber: booking.bookingNumber,
+                  user: actor.actorName,
+                  reason: `Dispatched to ${booking.venueName}`,
+                },
+              });
+            }
+
+            await tx.crockeryBookingItem.update({
+              where: { id: bi.id },
+              data: { dispatchedQuantity: qty },
+            });
+          }
+
+          const updated = await tx.crockeryBooking.update({
+            where: { id: booking.id },
+            data: {
+              status: 'Dispatched',
+              dispatchedAt: new Date(),
+              dispatchedBy: actor.actorName,
+              vehicleDetails: vehicleDetails || booking.vehicleDetails,
+              signatureDispatch: signatureDispatch || booking.signatureDispatch,
+            },
+            include: { items: true },
+          });
+          return updated;
+        });
+
+        return NextResponse.json({ success: true, booking: formatBooking(result) });
+      }
+
+      // 3b. Atomic Return Booking (status guard + stock conservation — B47)
+      case 'return_booking': {
+        const bookingId = typeof payload.bookingId === 'string' ? payload.bookingId.trim() : '';
+        const lines: Array<{ bookingItemId: string; good: number; broken: number; missing: number; damageGrade?: string | null }> = Array.isArray(payload.lines) ? payload.lines : [];
+        const actualReturnDate = typeof payload.actualReturnDate === 'string' ? payload.actualReturnDate.trim() : '';
+        const damageCharge = parseFiniteNonNegNum(payload.damageCharge, 0) ?? 0;
+        const lateFee = parseFiniteNonNegNum(payload.lateFee, 0) ?? 0;
+        const signatureReturn = typeof payload.signatureReturn === 'string' ? payload.signatureReturn : null;
+        const returnNotes = typeof payload.notes === 'string' ? payload.notes : null;
+        if (!bookingId || lines.length === 0) {
+          return NextResponse.json({ success: false, error: 'bookingId and lines are required.' }, { status: 400 });
+        }
+
+        const result = await prisma.$transaction(async (tx) => {
+          const booking = await tx.crockeryBooking.findFirst({
+            where: { id: bookingId, businessId: bizWhere },
+            include: { items: true },
+          });
+          if (!booking) throw new Error('BOOKING_NOT_FOUND');
+          if (booking.status !== 'Dispatched' && booking.status !== 'Overdue') {
+            throw new Error(`INVALID_STATUS:Cannot return booking in status "${booking.status}".`);
+          }
+
+          for (const line of lines) {
+            const good = Math.max(0, Math.floor(Number(line.good) || 0));
+            const broken = Math.max(0, Math.floor(Number(line.broken) || 0));
+            const missing = Math.max(0, Math.floor(Number(line.missing) || 0));
+            const totalBack = good + broken + missing;
+            const bi = booking.items.find((x) => x.id === line.bookingItemId);
+            if (!bi) throw new Error(`LINE_NOT_FOUND:${line.bookingItemId}`);
+
+            const maxExpected = bi.dispatchedQuantity;
+            if (totalBack > maxExpected) {
+              throw new Error(`RETURN_EXCEEDS_DISPATCH:${bi.itemName}`);
+            }
+
+            if (bi.itemId && totalBack > 0) {
+              const dec = await tx.crockeryItem.updateMany({
+                where: { id: bi.itemId, businessId: bizWhere, outOnRent: { gte: totalBack } },
+                data: {
+                  outOnRent: { decrement: totalBack },
+                  inCleaning: { increment: good },
+                  writtenOff: { increment: broken + missing },
+                },
+              });
+              if (dec.count === 0) throw new Error(`INSUFFICIENT_OUT_STOCK:${bi.itemName}`);
+              if (good > 0) {
+                await tx.crockeryStockMovement.create({
+                  data: {
+                    id: `mov-${crypto.randomUUID()}`,
+                    businessId: canonicalBizId,
+                    itemId: bi.itemId,
+                    itemName: bi.itemName,
+                    type: 'RETURN_GOOD',
+                    quantity: good,
+                    bucketFrom: 'out_on_rent',
+                    bucketTo: 'in_cleaning',
+                    bookingId: booking.id,
+                    bookingNumber: booking.bookingNumber,
+                    user: actor.actorName,
+                    reason: 'Returned in good condition',
+                  },
+                });
+              }
+              if (broken > 0) {
+                await tx.crockeryStockMovement.create({
+                  data: {
+                    id: `mov-${crypto.randomUUID()}`,
+                    businessId: canonicalBizId,
+                    itemId: bi.itemId,
+                    itemName: bi.itemName,
+                    type: 'RETURN_BROKEN',
+                    quantity: broken,
+                    bucketFrom: 'out_on_rent',
+                    bucketTo: 'written_off',
+                    bookingId: booking.id,
+                    bookingNumber: booking.bookingNumber,
+                    user: actor.actorName,
+                    reason: 'Returned broken',
+                  },
+                });
+              }
+              if (missing > 0) {
+                await tx.crockeryStockMovement.create({
+                  data: {
+                    id: `mov-${crypto.randomUUID()}`,
+                    businessId: canonicalBizId,
+                    itemId: bi.itemId,
+                    itemName: bi.itemName,
+                    type: 'RETURN_MISSING',
+                    quantity: missing,
+                    bucketFrom: 'out_on_rent',
+                    bucketTo: 'written_off',
+                    bookingId: booking.id,
+                    bookingNumber: booking.bookingNumber,
+                    user: actor.actorName,
+                    reason: 'Reported missing on return',
+                  },
+                });
+              }
+            }
+
+            await tx.crockeryBookingItem.update({
+              where: { id: bi.id },
+              data: {
+                returnedGood: good,
+                returnedBroken: broken,
+                returnedMissing: missing,
+                ...(line.damageGrade ? { damageGrade: line.damageGrade } : {}),
+              },
+            });
+          }
+
+          return tx.crockeryBooking.update({
+            where: { id: booking.id },
+            data: {
+              status: 'Returned',
+              actualReturnDate: actualReturnDate || booking.actualReturnDate,
+              returnedAt: new Date(),
+              damageCharge,
+              lateFee,
+              signatureReturn: signatureReturn || booking.signatureReturn,
+              ...(returnNotes !== null ? { notes: returnNotes } : {}),
+            },
+            include: { items: true },
+          });
+        });
+
+        return NextResponse.json({ success: true, booking: formatBooking(result) });
+      }
+
+      // 4. Upsert Invoice (Decimal qty/days + customerId + tenant check — B36, B49, B59)
       case 'upsert_invoice': {
         const inv: Invoice = payload;
         const cleanId = typeof inv.id === 'string' ? inv.id.trim() : '';
@@ -1006,113 +1339,89 @@ export async function POST(req: NextRequest) {
           typeof inv.financial_year === 'string' && inv.financial_year.trim()
             ? inv.financial_year.trim()
             : '2026-27';
+
         const savedInvoice = await prisma.$transaction(async (tx) => {
+          const existingInv = await tx.crockeryInvoice.findUnique({ where: { id: cleanId }, select: { businessId: true } });
+          if (!assertOwned(existingInv, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+
           const validBooking =
             inv.booking_id && !inv.booking_id.startsWith('direct-')
-              ? await tx.crockeryBooking.findUnique({
-                  where: { id: inv.booking_id },
+              ? await tx.crockeryBooking.findFirst({
+                  where: { id: inv.booking_id, businessId: bizWhere },
                   select: { id: true },
                 })
               : null;
           const resolvedBookingId = validBooking ? validBooking.id : null;
 
+          const invData = {
+            firm: inv.firm || 'someshwar',
+            invoiceNumber: cleanInvNumber,
+            financialYear: cleanFinancialYear,
+            bookingId: resolvedBookingId,
+            bookingNumber: inv.booking_number || 'DIRECT',
+            customerId: typeof inv.customer_id === 'string' && inv.customer_id.trim() ? inv.customer_id.trim() : null,
+            customerName: cleanCustomerName,
+            customerPhone: inv.customer_phone || '',
+            customerAddress: inv.customer_address || '',
+            customerGstin: inv.customer_gstin || null,
+            consigneeName: inv.consignee_name || null,
+            consigneeAddress: inv.consignee_address || null,
+            consigneeGstin: inv.consignee_gstin || null,
+            deliveryNote: inv.delivery_note || null,
+            dispatchDocNo: inv.dispatch_doc_no || null,
+            deliveryDate: inv.delivery_date || '',
+            returnDate: inv.return_date || '',
+            eventDate: inv.event_date || null,
+            rentDays: safeRentDays,
+            rentAmount: Math.max(0, Number(inv.rent_amount) || 0),
+            transportCharge: Math.max(0, Number(inv.transport_charge) || 0),
+            damageAmount: Math.max(0, Number(inv.damage_amount) || 0),
+            lateFee: Math.max(0, Number(inv.late_fee) || 0),
+            discount: Math.max(0, Number(inv.discount) || 0),
+            roundOff: Number.isFinite(Number(inv.round_off)) ? Number(inv.round_off) : 0,
+            taxAmount: Math.max(0, Number(inv.tax_amount) || 0),
+            taxRate: Math.max(0, Number(inv.tax_rate) || 0),
+            totalAmount: Math.max(0, Number(inv.total_amount) || 0),
+            advancePaid: Math.max(0, Number(inv.advance_paid) || 0),
+            balanceDue: Math.max(0, Number(inv.balance_due) || 0),
+            status: inv.status || 'draft',
+            issuedAt: safeIssuedAt,
+            issuedBy: inv.issued_by || actor.actorName || 'Billing Staff',
+            remarks: inv.remarks || null,
+          };
+
           const i = await tx.crockeryInvoice.upsert({
             where: { id: cleanId },
-            create: {
-              id: cleanId,
-              businessId: canonicalBizId,
-              firm: inv.firm || 'someshwar',
-              invoiceNumber: cleanInvNumber,
-              financialYear: cleanFinancialYear,
-              bookingId: resolvedBookingId,
-              bookingNumber: inv.booking_number || 'DIRECT',
-              customerName: cleanCustomerName,
-              customerPhone: inv.customer_phone || '',
-              customerAddress: inv.customer_address || '',
-              customerGstin: inv.customer_gstin || null,
-              consigneeName: inv.consignee_name || null,
-              consigneeAddress: inv.consignee_address || null,
-              consigneeGstin: inv.consignee_gstin || null,
-              deliveryNote: inv.delivery_note || null,
-              dispatchDocNo: inv.dispatch_doc_no || null,
-              deliveryDate: inv.delivery_date || '',
-              returnDate: inv.return_date || '',
-              eventDate: inv.event_date || null,
-              rentDays: safeRentDays,
-              rentAmount: Number(inv.rent_amount) || 0,
-              transportCharge: Number(inv.transport_charge) || 0,
-              damageAmount: Number(inv.damage_amount) || 0,
-              lateFee: Number(inv.late_fee) || 0,
-              discount: Number(inv.discount) || 0,
-              roundOff: Number(inv.round_off) || 0,
-              taxAmount: Number(inv.tax_amount) || 0,
-              taxRate: Number(inv.tax_rate) || 0,
-              totalAmount: Number(inv.total_amount) || 0,
-              advancePaid: Number(inv.advance_paid) || 0,
-              balanceDue: Number(inv.balance_due) || 0,
-              status: inv.status || 'draft',
-              issuedAt: safeIssuedAt,
-              issuedBy: inv.issued_by || 'Billing Staff',
-              remarks: inv.remarks || null,
-            },
-            update: {
-              firm: inv.firm || 'someshwar',
-              invoiceNumber: cleanInvNumber,
-              financialYear: cleanFinancialYear,
-              bookingId: resolvedBookingId,
-              bookingNumber: inv.booking_number || 'DIRECT',
-              customerName: cleanCustomerName,
-              customerPhone: inv.customer_phone || '',
-              customerAddress: inv.customer_address || '',
-              customerGstin: inv.customer_gstin || null,
-              consigneeName: inv.consignee_name || null,
-              consigneeAddress: inv.consignee_address || null,
-              consigneeGstin: inv.consignee_gstin || null,
-              deliveryNote: inv.delivery_note || null,
-              dispatchDocNo: inv.dispatch_doc_no || null,
-              deliveryDate: inv.delivery_date || '',
-              returnDate: inv.return_date || '',
-              eventDate: inv.event_date || null,
-              rentDays: safeRentDays,
-              rentAmount: Number(inv.rent_amount) || 0,
-              transportCharge: Number(inv.transport_charge) || 0,
-              damageAmount: Number(inv.damage_amount) || 0,
-              lateFee: Number(inv.late_fee) || 0,
-              discount: Number(inv.discount) || 0,
-              roundOff: Number(inv.round_off) || 0,
-              taxAmount: Number(inv.tax_amount) || 0,
-              taxRate: Number(inv.tax_rate) || 0,
-              totalAmount: Number(inv.total_amount) || 0,
-              advancePaid: Number(inv.advance_paid) || 0,
-              balanceDue: Number(inv.balance_due) || 0,
-              status: inv.status || 'draft',
-              issuedAt: safeIssuedAt,
-              issuedBy: inv.issued_by || 'Billing Staff',
-              remarks: inv.remarks || null,
-            },
+            create: { id: cleanId, businessId: canonicalBizId, ...invData },
+            update: invData,
           });
 
-          // Sync lines atomically
           await tx.crockeryInvoiceLine.deleteMany({
-            where: { invoiceId: cleanId },
+            where: { invoiceId: cleanId, businessId: bizWhere },
           });
 
           if (Array.isArray(inv.lines) && inv.lines.length > 0) {
             await tx.crockeryInvoiceLine.createMany({
-              data: inv.lines.map((l, index) => ({
-                id: l.id || `il-${cleanId}-${index}`,
-                businessId: canonicalBizId,
-                invoiceId: cleanId,
-                description: l.description,
-                particulars: l.particulars || null,
-                hsnSac: l.hsn_sac || '997319',
-                quantity: Math.max(1, Math.round(Number(l.quantity) || 1)),
-                rate: Number(l.rate) || 0,
-                per: l.per || 'Nos',
-                days: Math.max(1, Math.round(Number(l.days) || 1)),
-                amount: Number(l.amount) || 0,
-                type: l.type || 'rent',
-              })),
+              data: inv.lines.map((l, index) => {
+                const parsedQty = Number(l.quantity);
+                const safeQty = Number.isFinite(parsedQty) && parsedQty >= 0 ? Math.round(parsedQty * 100) / 100 : 1;
+                const parsedDays = Number(l.days);
+                const safeDays = Number.isFinite(parsedDays) && parsedDays > 0 ? Math.round(parsedDays * 100) / 100 : 1;
+                return {
+                  id: l.id || `il-${cleanId}-${index}`,
+                  businessId: canonicalBizId,
+                  invoiceId: cleanId,
+                  description: String(l.description || 'Item'),
+                  particulars: l.particulars || null,
+                  hsnSac: l.hsn_sac || '997319',
+                  quantity: safeQty,
+                  rate: Math.max(0, Number(l.rate) || 0),
+                  per: l.per || 'Nos',
+                  days: safeDays,
+                  amount: Math.max(0, Number(l.amount) || 0),
+                  type: l.type || 'rent',
+                };
+              }),
             });
           }
 
@@ -1122,14 +1431,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, invoiceId: savedInvoice.id });
       }
 
-      // 4b. Delete Invoice (Owner & Manager only, scoped across all legacy businessId aliases)
+      // 4b. Delete Invoice
       case 'delete_invoice': {
-        if (!(await isManagerOrOwnerAuthorized())) {
-          return NextResponse.json(
-            { success: false, error: 'Only Owner or Manager can delete invoices.' },
-            { status: 403 }
-          );
-        }
         const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
         if (!id) {
           return NextResponse.json({ success: false, error: 'Missing invoice id' }, { status: 400 });
@@ -1140,7 +1443,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, deletedId: id });
       }
 
-      // 5. Record Payment
+      // 5. Record Payment (persists invoiceId — B02 + tenant ownership check — B36)
       case 'record_payment': {
         const p: Payment = payload;
         const cleanCustomerName = typeof p.customer_name === 'string' ? p.customer_name.trim() : '';
@@ -1152,33 +1455,51 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
-        const paymentId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `pay-${Date.now()}`;
-        const validBooking =
-          p.booking_id && !p.booking_id.startsWith('direct-')
-            ? await prisma.crockeryBooking.findUnique({
-                where: { id: p.booking_id },
-                select: { id: true },
-              })
-            : null;
-        const paymentData = {
-          businessId: canonicalBizId,
-          bookingId: validBooking ? validBooking.id : null,
-          bookingNumber: p.booking_number || 'DIRECT',
-          customerId: p.customer_id || null,
-          customerName: cleanCustomerName,
-          amount: Math.round(cleanAmount * 100) / 100,
-          method: p.method || 'UPI',
-          reference: p.reference || null,
-          notes: p.notes || null,
-          date: p.date || new Date().toISOString(),
-          receivedBy: p.received_by || 'Staff',
-          direction,
-        };
-        const saved = await prisma.crockeryPayment.upsert({
-          where: { id: paymentId },
-          create: { id: paymentId, ...paymentData },
-          update: paymentData,
+        const paymentId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `pay-${crypto.randomUUID()}`;
+
+        const saved = await prisma.$transaction(async (tx) => {
+          const existingPay = await tx.crockeryPayment.findUnique({ where: { id: paymentId }, select: { businessId: true } });
+          if (!assertOwned(existingPay, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+
+          const validBooking =
+            p.booking_id && !p.booking_id.startsWith('direct-')
+              ? await tx.crockeryBooking.findFirst({
+                  where: { id: p.booking_id, businessId: bizWhere },
+                  select: { id: true },
+                })
+              : null;
+
+          const validInvoice =
+            p.invoice_id && typeof p.invoice_id === 'string' && p.invoice_id.trim()
+              ? await tx.crockeryInvoice.findFirst({
+                  where: { id: p.invoice_id.trim(), businessId: bizWhere },
+                  select: { id: true },
+                })
+              : null;
+
+          const paymentData = {
+            businessId: canonicalBizId,
+            bookingId: validBooking ? validBooking.id : null,
+            invoiceId: validInvoice ? validInvoice.id : null,
+            bookingNumber: p.booking_number || 'DIRECT',
+            customerId: p.customer_id || null,
+            customerName: cleanCustomerName,
+            amount: Math.round(cleanAmount * 100) / 100,
+            method: p.method || 'UPI',
+            reference: p.reference || null,
+            notes: p.notes || null,
+            date: p.date || new Date().toISOString(),
+            receivedBy: p.received_by || actor.actorName || 'Staff',
+            direction,
+          };
+
+          return tx.crockeryPayment.upsert({
+            where: { id: paymentId },
+            create: { id: paymentId, ...paymentData },
+            update: paymentData,
+          });
         });
+
         return NextResponse.json({ success: true, payment: formatPayment(saved) });
       }
 
@@ -1188,63 +1509,72 @@ export async function POST(req: NextRequest) {
         if (!built.ok) {
           return NextResponse.json({ success: false, error: built.error }, { status: 400 });
         }
-        const saved = await prisma.crockeryStockMovement.upsert({
-          where: { id: built.id },
-          create: built.data,
-          update: built.data,
+        const saved = await prisma.$transaction(async (tx) => {
+          const existing = await tx.crockeryStockMovement.findUnique({ where: { id: built.id }, select: { businessId: true } });
+          if (!assertOwned(existing, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+          return tx.crockeryStockMovement.upsert({
+            where: { id: built.id },
+            create: built.data,
+            update: built.data,
+          });
         });
         return NextResponse.json({ success: true, movement: formatStockMovement(saved) });
       }
 
-      // 7. Update Business Profile
+      // 7. Update Business Profile (owner only via matrix — B03, preserves 0 with ?? — B54)
       case 'update_profile': {
         const prof: BusinessProfile = payload;
+        const prepDays = parseFiniteNonNegInt(prof.default_prep_days, 0) ?? 0;
+        const returnBufDays = parseFiniteNonNegInt(prof.return_buffer_days, 1) ?? 1;
+        const lateMult = parseFiniteNonNegNum(prof.late_fee_multiplier, 1.0) ?? 1.0;
+        const minAdvPct = parseFiniteNonNegNum(prof.min_advance_percent, 25) ?? 25;
+
         const saved = await prisma.crockeryBusinessProfile.upsert({
           where: { businessId: canonicalBizId },
           create: {
             businessId: canonicalBizId,
-            name: prof.name,
-            tagline: prof.tagline,
-            phone: prof.phone,
-            altPhone: prof.alt_phone || '',
-            email: prof.email,
-            address: prof.address,
-            gstin: prof.gstin || '',
-            upiId: prof.upi_id || '',
-            bankName: prof.bank_name || '',
-            accountNumber: prof.account_number || '',
-            ifsc: prof.ifsc || '',
-            termsConditions: prof.terms_conditions,
-            defaultPrepDays: prof.default_prep_days || 0,
-            returnBufferDays: prof.return_buffer_days || 1,
+            name: String(prof.name || initialBusinessProfile.name),
+            tagline: String(prof.tagline || ''),
+            phone: String(prof.phone || ''),
+            altPhone: String(prof.alt_phone || ''),
+            email: String(prof.email || ''),
+            address: String(prof.address || ''),
+            gstin: String(prof.gstin || ''),
+            upiId: String(prof.upi_id || ''),
+            bankName: String(prof.bank_name || ''),
+            accountNumber: String(prof.account_number || ''),
+            ifsc: String(prof.ifsc || ''),
+            termsConditions: String(prof.terms_conditions || initialBusinessProfile.terms_conditions),
+            defaultPrepDays: prepDays,
+            returnBufferDays: returnBufDays,
             cleaningStageEnabled: prof.cleaning_stage_enabled !== false,
-            lateFeeMultiplier: prof.late_fee_multiplier || 1.0,
-            minAdvancePercent: prof.min_advance_percent || 25,
+            lateFeeMultiplier: lateMult,
+            minAdvancePercent: minAdvPct,
           },
           update: {
-            name: prof.name,
-            tagline: prof.tagline,
-            phone: prof.phone,
-            altPhone: prof.alt_phone || '',
-            email: prof.email,
-            address: prof.address,
-            gstin: prof.gstin || '',
-            upiId: prof.upi_id || '',
-            bankName: prof.bank_name || '',
-            accountNumber: prof.account_number || '',
-            ifsc: prof.ifsc || '',
-            termsConditions: prof.terms_conditions,
-            defaultPrepDays: prof.default_prep_days,
-            returnBufferDays: prof.return_buffer_days,
-            cleaningStageEnabled: prof.cleaning_stage_enabled,
-            lateFeeMultiplier: prof.late_fee_multiplier,
-            minAdvancePercent: prof.min_advance_percent,
+            name: String(prof.name || initialBusinessProfile.name),
+            tagline: String(prof.tagline || ''),
+            phone: String(prof.phone || ''),
+            altPhone: String(prof.alt_phone || ''),
+            email: String(prof.email || ''),
+            address: String(prof.address || ''),
+            gstin: String(prof.gstin || ''),
+            upiId: String(prof.upi_id || ''),
+            bankName: String(prof.bank_name || ''),
+            accountNumber: String(prof.account_number || ''),
+            ifsc: String(prof.ifsc || ''),
+            termsConditions: String(prof.terms_conditions || initialBusinessProfile.terms_conditions),
+            defaultPrepDays: prepDays,
+            returnBufferDays: returnBufDays,
+            cleaningStageEnabled: prof.cleaning_stage_enabled !== false,
+            lateFeeMultiplier: lateMult,
+            minAdvancePercent: minAdvPct,
           },
         });
         return NextResponse.json({ success: true, profile: formatProfile(saved) });
       }
 
-      // 8. Bulk Sync / State Save
+      // 8. Bulk Sync / State Save (owner/manager only + ownership check)
       case 'bulk_sync': {
         const { items, customers } = payload;
 
@@ -1263,28 +1593,25 @@ export async function POST(req: NextRequest) {
         if (Array.isArray(customers) && customers.length > 0) {
           for (const customer of customers) {
             const builtCust = buildCustomerUpsertData(customer, canonicalBizId);
-            if (builtCust) {
-              builtCustomers.push(builtCust);
-            }
+            if (builtCust) builtCustomers.push(builtCust);
           }
         }
 
         await prisma.$transaction(
           async (tx) => {
+            if (builtItems.length > 0) {
+              const exItems = await tx.crockeryItem.findMany({ where: { id: { in: builtItems.map((i) => i.id) } }, select: { businessId: true } });
+              if (exItems.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+            }
+            if (builtCustomers.length > 0) {
+              const exCusts = await tx.crockeryCustomer.findMany({ where: { id: { in: builtCustomers.map((c) => c.id) } }, select: { businessId: true } });
+              if (exCusts.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+            }
             await runInChunks(builtItems, 20, (bi) =>
-              tx.crockeryItem.upsert({
-                where: { id: bi.id },
-                create: bi.create,
-                update: bi.update,
-              })
+              tx.crockeryItem.upsert({ where: { id: bi.id }, create: bi.create, update: bi.update })
             );
-
             await runInChunks(builtCustomers, 20, (bc) =>
-              tx.crockeryCustomer.upsert({
-                where: { id: bc.id },
-                create: bc.create,
-                update: bc.update,
-              })
+              tx.crockeryCustomer.upsert({ where: { id: bc.id }, create: bc.create, update: bc.update })
             );
           },
           { maxWait: 5000, timeout: 20000 }
@@ -1297,16 +1624,29 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'Unknown action' }, { status: 400 });
     }
   } catch (err: any) {
-    console.error('Error in POST /api/crockery-rental/sync:', err);
+    if (err instanceof Error) {
+      if (err.message === 'FORBIDDEN_TENANT') {
+        return NextResponse.json({ success: false, error: 'Forbidden: Cross-tenant record access denied.' }, { status: 403 });
+      }
+      if (err.message === 'BOOKING_NOT_FOUND') {
+        return NextResponse.json({ success: false, error: 'Booking not found.' }, { status: 404 });
+      }
+      if (err.message.startsWith('INVALID_STATUS:') || err.message.startsWith('INVALID_QTY:') || err.message.startsWith('LINE_NOT_FOUND:') || err.message.startsWith('RETURN_EXCEEDS_DISPATCH:')) {
+        return NextResponse.json({ success: false, error: err.message.split(':').slice(1).join(':') }, { status: 400 });
+      }
+      if (err.message.startsWith('INSUFFICIENT_STOCK:')) {
+        return NextResponse.json({ success: false, error: `Insufficient godown stock for "${err.message.slice(19)}".` }, { status: 409 });
+      }
+      if (err.message.startsWith('INSUFFICIENT_OUT_STOCK:')) {
+        return NextResponse.json({ success: false, error: `Out-on-rent stock mismatch for "${err.message.slice(23)}".` }, { status: 409 });
+      }
+    }
     if (err?.code === 'P2002') {
       return NextResponse.json(
         { success: false, error: 'Duplicate record: an entry with this invoice or booking number already exists.' },
         { status: 409 }
       );
     }
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Database write error' },
-      { status: 500 }
-    );
+    return serverErrorResponse(err, 'POST /api/crockery-rental/sync', 'Database write error.');
   }
 }

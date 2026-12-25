@@ -1,6 +1,6 @@
 FROM node:20-alpine AS base
 RUN apk add --no-cache libc6-compat openssl
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@9.0.0 --activate
 
 # 1. Install dependencies
 FROM base AS deps
@@ -25,8 +25,10 @@ COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_module
 COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY . .
 
+ARG NEXT_PUBLIC_APP_URL
+ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
 # Generate Prisma Client & Build Packages
-ENV DATABASE_URL="postgresql://homeseva:homeseva_pass@postgres:5432/homeseva_db"
+ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder"
 RUN pnpm --filter @homeseva/db exec prisma generate
 RUN pnpm --filter @homeseva/shared build
 RUN pnpm --filter @homeseva/db build

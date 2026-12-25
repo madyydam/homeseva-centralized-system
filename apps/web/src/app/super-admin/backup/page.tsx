@@ -101,17 +101,31 @@ export default function SuperAdminBackupPage() {
     }
   };
 
-  const handleDownload = (slug: string, name: string) => {
+  const handleDownload = async (slug: string, name: string) => {
     const downloadUrl = `/api/admin/backup?download=${encodeURIComponent(slug)}`;
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.download = `homeseva_backup_${slug}_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-
-    setNotification(`Initiated download for "${name}" snapshot.`);
-    setTimeout(() => setNotification(null), 4000);
+    setNotification(`Preparing snapshot download for "${name}"...`);
+    try {
+      const res = await fetch(downloadUrl);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setNotification(`Download failed for "${name}": ${errData?.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `homeseva_backup_${slug}_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setNotification(`Downloaded "${name}" snapshot successfully.`);
+    } catch {
+      setNotification(`Network error downloading "${name}" snapshot.`);
+    } finally {
+      setTimeout(() => setNotification(null), 5000);
+    }
   };
 
   return (

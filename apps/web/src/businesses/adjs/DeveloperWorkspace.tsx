@@ -43,9 +43,21 @@ export function DeveloperWorkspace() {
   const [otaSuccess, setOtaSuccess] = useState(false);
 
   const handleCopy = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedText(label);
-    setTimeout(() => setCopiedText(''), 2000);
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setCopiedText('Clipboard unavailable');
+      setTimeout(() => setCopiedText(''), 2000);
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => {
+        setCopiedText(label);
+        setTimeout(() => setCopiedText(''), 2000);
+      },
+      () => {
+        setCopiedText('Copy failed');
+        setTimeout(() => setCopiedText(''), 2000);
+      }
+    );
   };
 
   const handleRunPrintSim = (e: React.FormEvent) => {
@@ -111,8 +123,8 @@ export function DeveloperWorkspace() {
               <h2 className="text-base font-black text-slate-900 tracking-tight">
                 PRINTBOOTH™ Kiosk OS &amp; Cloud Gateway Developer Console
               </h2>
-              <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold">
-                API Live
+              <span className="rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 text-[10px] font-bold">
+                Simulator / Dry-Run
               </span>
             </div>
             <p className="text-xs text-slate-500 font-medium mt-0.5">
@@ -156,15 +168,15 @@ export function DeveloperWorkspace() {
         </div>
       </div>
 
-      {/* Hardware Daemon Health Indicators */}
+      {/* Simulated Health Reference Cards (Dry-Run — not connected to live MQTT/CUPS) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-black uppercase text-slate-400">Touch Driver</span>
+            <span className="text-[10px] font-black uppercase text-slate-400">Touch Driver (Spec)</span>
             <Activity className="h-4 w-4 text-emerald-600" />
           </div>
-          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">1920x1080 Calibrated</span>
-          <span className="text-[10px] font-bold text-emerald-700 block mt-0.5">✓ 10-Point Capacitive</span>
+          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">1920x1080 Profile</span>
+          <span className="text-[10px] font-bold text-slate-500 block mt-0.5">Simulator target spec</span>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -172,8 +184,8 @@ export function DeveloperWorkspace() {
             <span className="text-[10px] font-black uppercase text-slate-400">CUPS Print Spooler</span>
             <Printer className="h-4 w-4 text-indigo-600" />
           </div>
-          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">Daemon Ready</span>
-          <span className="text-[10px] font-bold text-indigo-700 block mt-0.5">Dual-Tray Auto Detect</span>
+          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">Dry-Run Mock</span>
+          <span className="text-[10px] font-bold text-slate-500 block mt-0.5">No hardware connected</span>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -181,8 +193,8 @@ export function DeveloperWorkspace() {
             <span className="text-[10px] font-black uppercase text-slate-400">UPI QR Display</span>
             <QrCode className="h-4 w-4 text-blue-600" />
           </div>
-          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">Dynamic Webhook</span>
-          <span className="text-[10px] font-bold text-blue-700 block mt-0.5">Instant Reconciliation</span>
+          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">Simulated Webhook</span>
+          <span className="text-[10px] font-bold text-slate-500 block mt-0.5">Sample payload only</span>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -190,8 +202,8 @@ export function DeveloperWorkspace() {
             <span className="text-[10px] font-black uppercase text-slate-400">Telemetry Link</span>
             <Wifi className="h-4 w-4 text-amber-600" />
           </div>
-          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">MQTT Heartbeat</span>
-          <span className="text-[10px] font-bold text-amber-700 block mt-0.5">42ms latency · Online</span>
+          <span className="text-sm font-extrabold text-slate-900 block mt-1.5">Offline / Dry-Run</span>
+          <span className="text-[10px] font-bold text-slate-500 block mt-0.5">Not linked to live MQTT</span>
         </div>
       </div>
 
@@ -264,8 +276,8 @@ export function DeveloperWorkspace() {
             {simPrintResponse && (
               <div className="rounded-xl border border-emerald-200 bg-slate-900 p-3.5 text-[11px] font-mono text-emerald-400 overflow-x-auto">
                 <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800 text-slate-400">
-                  <span className="font-bold text-white">HTTP Response: 200 OK</span>
-                  <span>{simPrintResponse.spoolerLatencyMs}ms</span>
+                  <span className="font-bold text-amber-300">SIMULATED Response (Dry-Run — no HTTP call sent)</span>
+                  <span>mock {simPrintResponse.spoolerLatencyMs}ms</span>
                 </div>
                 <pre>{JSON.stringify(simPrintResponse, null, 2)}</pre>
               </div>
@@ -336,8 +348,8 @@ export function DeveloperWorkspace() {
             {simPaymentResponse && (
               <div className="rounded-xl border border-blue-200 bg-slate-900 p-3.5 text-[11px] font-mono text-blue-400 overflow-x-auto">
                 <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800 text-slate-400">
-                  <span className="font-bold text-white">HTTP 200 OK: Event Processed</span>
-                  <span className="text-emerald-400">Kiosk Released</span>
+                  <span className="font-bold text-amber-300">SIMULATED Webhook (Dry-Run — no HTTP call sent)</span>
+                  <span className="text-amber-300">Mock Only</span>
                 </div>
                 <pre>{JSON.stringify(simPaymentResponse, null, 2)}</pre>
               </div>
@@ -460,9 +472,9 @@ export function DeveloperWorkspace() {
             <h3 className="text-base font-extrabold text-slate-900 mb-3">Deploy OTA Kiosk OS Update</h3>
             {otaSuccess ? (
               <div className="py-6 text-center space-y-2">
-                <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600" />
-                <h4 className="text-sm font-bold text-slate-900">OTA Update Scheduled!</h4>
-                <p className="text-xs text-slate-500">Firmware image broadcasted to fleet over MQTT.</p>
+                <CheckCircle2 className="mx-auto h-10 w-10 text-amber-500" />
+                <h4 className="text-sm font-bold text-slate-900">OTA Simulation Complete (Dry-Run)</h4>
+                <p className="text-xs text-slate-500">No live firmware push or MQTT broadcast was sent.</p>
               </div>
             ) : (
               <form onSubmit={handleDeployOta} className="space-y-3 text-xs">

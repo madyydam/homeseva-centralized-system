@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@homeseva/db';
+import { prisma, resolveBusiness } from '@homeseva/db';
 import { getCurrentSuperAdminSession } from '@/lib/authSession';
 import { hashCredential } from '@/lib/crypto';
+import { asNonEmptyString, asString, serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,14 +14,19 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const businessSlug = searchParams.get('businessSlug');
+    const businessSlug = asNonEmptyString(searchParams.get('businessSlug'));
 
-    const canonicalSlug = businessSlug
-      ? (businessSlug === 'crockery-rental' ? 'horeca-essentials' : (businessSlug === 'printbooth' ? 'adjs' : businessSlug))
-      : undefined;
+    let resolvedId: string | undefined;
+    if (businessSlug) {
+      const b = await resolveBusiness(businessSlug);
+      if (!b) {
+        return NextResponse.json({ success: false, error: 'Business not found.' }, { status: 404 });
+      }
+      resolvedId = b.id;
+    }
 
     const roles = await prisma.businessRole.findMany({
-      ...(canonicalSlug ? { where: { business: { slug: canonicalSlug } } } : {}),
+      ...(resolvedId ? { where: { businessId: resolvedId } } : {}),
       include: {
         business: {
           select: { id: true, name: true, slug: true },
@@ -46,8 +52,8 @@ export async function GET(req: NextRequest) {
     }));
 
     return NextResponse.json({ success: true, roles: sanitizedRoles });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'admin/roles GET', 'Failed to fetch roles.');
   }
 }
 
@@ -58,35 +64,54 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await req.json();
-    const { action, businessSlug, roleId, label, description, department, password, pin } = body;
+    const body = await req.json().catch(() => ({}));
+    const action = asNonEmptyString(body?.action);
 
     if (action === 'create-role') {
-      if (!businessSlug || !roleId?.trim() || !password?.trim()) {
-        return NextResponse.json({ success: false, error: 'businessSlug, roleId, and password are required.' }, { status: 400 });
+      const businessSlug = asNonEmptyString(body?.businessSlug);
+      const roleId = asNonEmptyString(body?.roleId);
+      const label = asNonEmptyString(body?.label);
+      const description = asNonEmptyString(body?.description);
+      const department = asNonEmptyString(body?.department);
+      const password = asString(body?.password);
+      const pin = asNonEmptyString(body?.pin);
+
+      if (!businessSlug || !roleId || !password.trim() || !pin) {
+        return NextResponse.json(
+          { success: false, error: 'businessSlug, roleId, password, and a 4-6 digit PIN are required.' },
+          { status: 400 }
+        );
+      }
+      if (password.length < 8) {
+        return NextResponse.json(
+          { success: false, error: 'Role password must be at least 8 characters long.' },
+          { status: 400 }
+        );
+      }
+      if (!/^\d{4,6}$/.test(pin)) {
+        return NextResponse.json(
+          { success: false, error: 'Role PIN must be 4 to 6 numeric digits.' },
+          { status: 400 }
+        );
       }
 
-      const canonicalSlug = businessSlug === 'crockery-rental' ? 'horeca-essentials' : (businessSlug === 'printbooth' ? 'adjs' : businessSlug);
-
-      const b = await prisma.business.findFirst({
-        where: { slug: canonicalSlug },
-        select: { id: true },
-      });
-
+      const b = await resolveBusiness(businessSlug);
       if (!b) {
         return NextResponse.json({ success: false, error: 'Business not found.' }, { status: 404 });
       }
 
-      const passwordHash = await hashCredential(password);
-      const pinHash = await hashCredential(pin || '1111');
+      const [passwordHash, pinHash] = await Promise.all([
+        hashCredential(password),
+        hashCredential(pin),
+      ]);
 
       const newRole = await prisma.businessRole.create({
         data: {
           businessId: b.id,
-          roleId: roleId.trim(),
-          label: (label || roleId).trim(),
-          description: description?.trim() || '',
-          department: department?.trim() || 'General',
+          roleId,
+          label: label || roleId,
+          description,
+          department: department || 'General',
           password: passwordHash,
           pin: pinHash,
           isActive: true,
@@ -98,11 +123,11 @@ export async function POST(req: NextRequest) {
           data: {
             actorType: 'SUPER_ADMIN',
             actorIdentifier: session.username || 'SUPER_ADMIN',
-            businessSlug,
+            businessSlug: b.slug,
             action: 'role.created',
             entityType: 'role',
             entityId: newRole.id,
-            metadata: { roleId, department },
+            metadata: { roleId, department: department || 'General' },
           },
         });
       } catch {}
@@ -123,20 +148,36 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'delete-role') {
-      const { id } = body;
+      const id = asNonEmptyString(body?.id);
       if (!id) {
         return NextResponse.json({ success: false, error: 'Role ID is required.' }, { status: 400 });
       }
 
-      await prisma.businessRole.delete({
-        where: { id },
+      const role = await prisma.businessRole.findUnique({ where: { id } });
+      if (!role) {
+        return NextResponse.json({ success: false, error: 'Role not found.' }, { status: 404 });
+      }
+
+      const assignedCount = await prisma.roleMember.count({
+        where: { businessId: role.businessId, roleId: role.roleId },
       });
+      if (assignedCount > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Cannot delete role "${role.roleId}": ${assignedCount} member(s) are still assigned to it. Reassign or remove members first.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      await prisma.businessRole.delete({ where: { id } });
 
       return NextResponse.json({ success: true, message: 'Role deleted successfully.' });
     }
 
     return NextResponse.json({ success: false, error: 'Unknown action' }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'admin/roles POST', 'Failed to update role.');
   }
 }

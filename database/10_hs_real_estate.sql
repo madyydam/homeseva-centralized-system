@@ -21,8 +21,6 @@ BEGIN
     label = EXCLUDED.label,
     description = EXCLUDED.description,
     department = EXCLUDED.department,
-    password = EXCLUDED.password,
-    pin = EXCLUDED.pin,
     subcompany_slug = EXCLUDED.subcompany_slug,
     updated_at = NOW();
 
@@ -55,6 +53,7 @@ CREATE TABLE IF NOT EXISTS public.real_estate_properties (
 
 CREATE TABLE IF NOT EXISTS public.real_estate_leases (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id TEXT NOT NULL DEFAULT 'b1000000-0000-0000-0000-000000000010' REFERENCES public.businesses(id) ON DELETE CASCADE,
   property_id UUID NOT NULL REFERENCES public.real_estate_properties(id) ON DELETE CASCADE,
   tenant_name TEXT NOT NULL,
   tenant_contact TEXT NOT NULL,

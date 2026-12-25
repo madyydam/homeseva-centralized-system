@@ -88,13 +88,19 @@ export default function FirstMoverAdvantageDashboard({
   const handleCreateKey = (e: React.FormEvent) => {
     e.preventDefault();
     if (!keyLabel.trim()) return;
+    const bytes = new Uint8Array(6);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    }
+    const randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const uid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 8).toUpperCase() : String(Date.now()).slice(-6);
     const newKey: ApiKeyItem = {
-      id: `KEY-${String(data.apiKeys.length + 1).padStart(3, '0')}`,
+      id: `KEY-${uid}`,
       keyLabel: keyLabel.trim(),
       tenantName: keyTenant || (data.tenants[0]?.appName ?? 'Core API Tenant'),
-      keyPrefix: `fma_live_${Math.random().toString(36).substring(2, 10)}`,
+      keyPrefix: `fma_live_${randHex}`,
       rateLimitPerMin: 1200,
-      lastUsed: 'Just now',
+      lastUsed: 'Never',
       status: 'Active',
     };
     firstMoverAdvantageDb.addApiKey(newKey);

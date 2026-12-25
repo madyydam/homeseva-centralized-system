@@ -1,7 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@homeseva/db';
+import { serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
+
+const PUBLIC_CONFIG_KEYS = new Set(['displayTagline', 'accentColor', 'brandLabel', 'supportHours', 'studios']);
+
+function allowlistPublicConfig(config: unknown): Record<string, unknown> {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(config as Record<string, unknown>)) {
+    if (PUBLIC_CONFIG_KEYS.has(k)) out[k] = v;
+  }
+  return out;
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -99,7 +111,7 @@ export async function GET(req: NextRequest) {
           description: business.description,
           themeColor: business.themeColor,
           logoUrl: business.logoUrl,
-          config: business.config,
+          config: allowlistPublicConfig(business.config),
           roles: activeRoles,
           tabs: activeTabs,
         },
@@ -159,8 +171,7 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json({ success: true, businesses: uniqueBusinesses });
-  } catch (err: any) {
-    console.error('Error fetching businesses catalog:', err);
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'auth/businesses', 'Failed to load businesses catalog.');
   }
 }

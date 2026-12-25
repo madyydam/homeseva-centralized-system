@@ -11,15 +11,12 @@ import {
   recordBatchCreatedLeadActivities,
   recordCrmLeadActivity,
 } from '@/lib/crmActivityTracker';
+import { getIstNowParts, serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
-/**
- * Normalizes any incoming leadDate (YYYY-MM-DD, DD/MM/YYYY, or Excel serial like 46065)
- * to a valid calendar YYYY-MM-DD within 1900..2100, falling back to today's UTC date.
- */
 function sanitizeLeadDate(raw: unknown): string {
-  const fallback = new Date().toISOString().slice(0, 10);
+  const fallback = getIstNowParts().dateYmd;
   if (raw === null || raw === undefined) return fallback;
   const trimmed = String(raw).trim();
   if (!trimmed) return fallback;
@@ -29,24 +26,31 @@ function sanitizeLeadDate(raw: unknown): string {
     if (Number.isFinite(serial) && serial >= 20000 && serial <= 80000) {
       const utc = new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000);
       const yr = utc.getUTCFullYear();
-      if (yr >= 1900 && yr <= 2100) {
-        return utc.toISOString().slice(0, 10);
-      }
+      if (yr >= 1900 && yr <= 2100) return utc.toISOString().slice(0, 10);
     }
     return fallback;
   }
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const yr = Number(trimmed.slice(0, 4));
-    if (yr >= 1900 && yr <= 2100) return trimmed;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) {
+      return trimmed;
+    }
     return fallback;
   }
 
-  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}$/.test(trimmed)) {
-    const [d, m, y] = trimmed.split(/[\/\-]/);
-    const yr = Number(y);
-    if (yr >= 1900 && yr <= 2100) {
-      return `${y}-${m!.padStart(2, '0')}-${d!.padStart(2, '0')}`;
+  const dmyMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(trimmed);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
     return fallback;
   }
@@ -56,10 +60,7 @@ function sanitizeLeadDate(raw: unknown): string {
 
 async function getAuthContext() {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) {
-    return { authorized: true, saSession, staffSession: null };
-  }
-
+  if (saSession?.isSuperAdmin) return { authorized: true, saSession, staffSession: null };
   const staffSession = await getCurrentStaffSession();
   if (
     staffSession &&
@@ -69,37 +70,19 @@ async function getAuthContext() {
   ) {
     return { authorized: true, saSession: null, staffSession };
   }
-
   return { authorized: false, saSession: null, staffSession: null };
-}
-
-async function isAuthorized(): Promise<boolean> {
-  const ctx = await getAuthContext();
-  return ctx.authorized;
 }
 
 function formatPrintboothLead(row: any): PrintboothLeadItem {
   let notesList: [string, string, string, string, string] = ['', '', '', '', ''];
   const rawNotes = row.notesList ?? row.notes_list;
   if (Array.isArray(rawNotes)) {
-    notesList = [
-      rawNotes[0] || '',
-      rawNotes[1] || '',
-      rawNotes[2] || '',
-      rawNotes[3] || '',
-      rawNotes[4] || '',
-    ];
+    notesList = [rawNotes[0] || '', rawNotes[1] || '', rawNotes[2] || '', rawNotes[3] || '', rawNotes[4] || ''];
   } else if (typeof rawNotes === 'string') {
     try {
       const parsed = JSON.parse(rawNotes);
       if (Array.isArray(parsed)) {
-        notesList = [
-          parsed[0] || '',
-          parsed[1] || '',
-          parsed[2] || '',
-          parsed[3] || '',
-          parsed[4] || '',
-        ];
+        notesList = [parsed[0] || '', parsed[1] || '', parsed[2] || '', parsed[3] || '', parsed[4] || ''];
       }
     } catch {}
   }
@@ -120,7 +103,7 @@ function formatPrintboothLead(row: any): PrintboothLeadItem {
     status: row.status || 'Interested',
     callCount: typeof (row.callCount ?? row.call_count) === 'number' ? (row.callCount ?? row.call_count) : 0,
     notesList,
-    leadDate: (row.leadDate ?? row.lead_date) || (createdAt ? new Date(createdAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10)),
+    leadDate: (row.leadDate ?? row.lead_date) || (createdAt ? new Date(createdAt).toISOString().slice(0, 10) : getIstNowParts().dateYmd),
     createdAt: createdAt instanceof Date ? createdAt.toISOString() : String(createdAt || new Date().toISOString()),
     updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : String(updatedAt || new Date().toISOString()),
     kioskModel: (row.kioskModel ?? row.kiosk_model) || undefined,
@@ -131,27 +114,38 @@ function formatPrintboothLead(row: any): PrintboothLeadItem {
 
 export async function GET(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
 
     const canonicalBizId = await resolveBusinessId('adjs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found', leads: [] }, { status: 404 });
+    }
     const { searchParams } = new URL(req.url);
-    const telecallerId = searchParams.get('telecallerId') || searchParams.get('memberId');
-    const month = searchParams.get('month'); // e.g. "2026-10"
-    const year = searchParams.get('year'); // e.g. "2026"
+    const requestedTelecallerId = searchParams.get('telecallerId') || searchParams.get('memberId');
+    const month = searchParams.get('month');
+    const year = searchParams.get('year');
 
     const where: any = {
-      businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
+      businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
     };
 
-    if (telecallerId && telecallerId !== 'all') {
-      where.telecallerId = telecallerId;
+    // Enforce caller isolation (B43)
+    if (isCallerActor) {
+      where.telecallerId = auth.staffSession?.memberId || auth.staffSession?.sub || '';
+    } else if (requestedTelecallerId && requestedTelecallerId !== 'all') {
+      where.telecallerId = requestedTelecallerId;
     }
-    if (month) {
+
+    if (month && /^\d{4}-\d{2}$/.test(month)) {
       where.leadDate = { startsWith: month };
-    } else if (year) {
+    } else if (year && /^\d{4}$/.test(year)) {
       where.leadDate = { startsWith: year };
     }
 
@@ -160,30 +154,27 @@ export async function GET(req: NextRequest) {
     const take = limitParam ? Math.min(2500, Math.max(1, parseInt(limitParam, 10) || 2500)) : 2500;
     const skip = (!limitParam && !searchParams.get('page')) ? undefined : (page - 1) * take;
 
-    const rows = await prisma.printboothLead.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take,
-      ...(skip ? { skip } : {}),
-    });
+    const [rows, total] = await Promise.all([
+      prisma.printboothLead.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take,
+        ...(skip ? { skip } : {}),
+      }),
+      prisma.printboothLead.count({ where }),
+    ]);
 
-    let leads = rows.map(formatPrintboothLead);
-
-    if (year) {
-      leads = leads.filter((l) => (l.leadDate || '').startsWith(year));
-    }
-    if (month) {
-      leads = leads.filter((l) => (l.leadDate || '').startsWith(month));
-    }
-
+    const leads = rows.map(formatPrintboothLead);
     return NextResponse.json({
       success: true,
       count: leads.length,
+      total,
+      page,
+      truncated: skip !== undefined ? skip + leads.length < total : leads.length < total,
       leads,
     });
-  } catch (error: any) {
-    console.error('Error fetching printbooth leads:', error);
-    return NextResponse.json({ success: false, error: error.message, leads: [] }, { status: 500 });
+  } catch (error: unknown) {
+    return serverErrorResponse(error, 'GET /api/printbooth/crm-leads', 'Failed to fetch Printbooth leads.');
   }
 }
 
@@ -197,60 +188,66 @@ export async function POST(req: NextRequest) {
       isSuperAdmin: auth.saSession?.isSuperAdmin,
       staffRole: auth.staffSession?.role,
     });
+    const ownId = auth.staffSession?.memberId || auth.staffSession?.sub || null;
+    const ownName = auth.staffSession?.memberName || auth.staffSession?.username || null;
+    const ownEmail = auth.staffSession?.email || null;
 
     const canonicalBizId = await resolveBusinessId('adjs');
-    const body = await req.json();
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+    const body = await req.json().catch(() => ({}));
 
-    // Batch import support
-    if (Array.isArray(body.leads)) {
-      const incomingDigits = body.leads
-        .map((item: any) => (item.phone || '').replace(/\D/g, '').slice(-10))
-        .filter((d: string) => d.length >= 5);
-
-      const existingInDb = incomingDigits.length > 0
-        ? await prisma.printboothLead.findMany({
-            where: {
-              businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
-              OR: incomingDigits.slice(0, 500).map((d: string) => ({ phone: { endsWith: d } })),
-            },
-            select: { phone: true },
-          })
-        : [];
-
-      const seenPhones = new Set(
-        existingInDb.map((l) => (l.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean)
+    // Batch import with chunked dup checks (B68)
+    if (Array.isArray(body?.leads)) {
+      const incomingDigits: string[] = Array.from(
+        new Set<string>(
+          body.leads
+            .map((item: any) => String(item?.phone || '').replace(/\D/g, '').slice(-10))
+            .filter((d: string) => d.length >= 10)
+        )
       );
+
+      const seenPhones = new Set<string>();
+      for (let i = 0; i < incomingDigits.length; i += 200) {
+        const chunk = incomingDigits.slice(i, i + 200);
+        const existingInDb = await prisma.printboothLead.findMany({
+          where: {
+            businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
+            OR: chunk.map((d) => ({ phone: { endsWith: d } })),
+          },
+          select: { phone: true },
+        });
+        for (const l of existingInDb) {
+          const d = (l.phone || '').replace(/\D/g, '').slice(-10);
+          if (d) seenPhones.add(d);
+        }
+      }
 
       const toCreate: any[] = [];
       for (const item of body.leads) {
-        const itemDigits = (item.phone || '').replace(/\D/g, '').slice(-10);
-        if (itemDigits && seenPhones.has(itemDigits)) {
-          continue;
-        }
-        if (itemDigits) {
-          seenPhones.add(itemDigits);
-        }
-
-        const notesList = item.notesList || ['', '', '', '', ''];
-        const leadDate = sanitizeLeadDate(item.leadDate);
+        const rawPhone = String(item?.phone || '').trim();
+        const itemDigits = rawPhone.replace(/\D/g, '').slice(-10);
+        if (itemDigits.length >= 10 && seenPhones.has(itemDigits)) continue;
+        if (itemDigits.length >= 10) seenPhones.add(itemDigits);
 
         toCreate.push({
           businessId: canonicalBizId,
-          telecallerId: item.telecallerId || null,
-          telecallerName: item.telecallerName || null,
-          telecallerEmail: item.telecallerEmail || null,
-          clientName: item.clientName || 'Merchant Inquiry',
-          phone: item.phone,
-          shopName: item.shopName || null,
-          locationCategory: item.locationCategory || null,
-          city: item.city || null,
-          status: item.status || 'Interested',
-          callCount: typeof item.callCount === 'number' ? item.callCount : 0,
-          notesList: notesList,
-          leadDate,
-          kioskModel: item.kioskModel || null,
-          unitsOrdered: typeof item.unitsOrdered === 'number' ? item.unitsOrdered : 1,
-          installationCity: item.installationCity || null,
+          telecallerId: isCallerActor ? ownId : (item?.telecallerId || ownId || null),
+          telecallerName: isCallerActor ? ownName : (item?.telecallerName || ownName || null),
+          telecallerEmail: isCallerActor ? ownEmail : (item?.telecallerEmail || ownEmail || null),
+          clientName: String(item?.clientName || '').trim() || 'Merchant Inquiry',
+          phone: rawPhone,
+          shopName: item?.shopName || null,
+          locationCategory: item?.locationCategory || null,
+          city: item?.city || null,
+          status: item?.status || 'Interested',
+          callCount: typeof item?.callCount === 'number' && Number.isFinite(item.callCount) ? Math.max(0, Math.floor(item.callCount)) : 0,
+          notesList: Array.isArray(item?.notesList) ? item.notesList : ['', '', '', '', ''],
+          leadDate: sanitizeLeadDate(item?.leadDate),
+          kioskModel: item?.kioskModel || null,
+          unitsOrdered: typeof item?.unitsOrdered === 'number' && Number.isFinite(item.unitsOrdered) ? Math.max(1, Math.floor(item.unitsOrdered)) : 1,
+          installationCity: item?.installationCity || null,
         });
       }
 
@@ -258,17 +255,16 @@ export async function POST(req: NextRequest) {
       if (toCreate.length > 0) {
         await prisma.$transaction(
           async (tx) => {
-            for (let i = 0; i < toCreate.length; i += 25) {
-              const chunk = toCreate.slice(i, i + 25);
-              const inserted = await Promise.all(
-                chunk.map((data) => tx.printboothLead.create({ data }))
-              );
-              for (const row of inserted) {
+            for (const data of toCreate) {
+              try {
+                const row = await tx.printboothLead.create({ data });
                 created.push(formatPrintboothLead(row));
+              } catch (e: any) {
+                if (e?.code !== 'P2002') throw e;
               }
             }
           },
-          { maxWait: 5000, timeout: 20000 }
+          { maxWait: 5000, timeout: 25000 }
         );
       }
       if (created.length > 0) {
@@ -277,7 +273,7 @@ export async function POST(req: NextRequest) {
             businessSlug: 'adjs',
             leads: created.map((c) => ({
               id: c.id,
-              telecallerId: c.telecallerId || (isCallerActor ? auth.staffSession?.memberId : null),
+              telecallerId: c.telecallerId || ownId,
               status: c.status,
             })),
           });
@@ -288,32 +284,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, count: created.length, leads: created });
     }
 
-    // Single lead creation - check duplicate phone
-    const rawPhone = (body.phone || '').trim();
+    const rawPhone = String(body?.phone || '').trim();
+    if (!rawPhone) {
+      return NextResponse.json({ success: false, error: 'Phone number is required.' }, { status: 400 });
+    }
     const phoneDigits = rawPhone.replace(/\D/g, '').slice(-10);
 
-    if (phoneDigits && phoneDigits.length >= 5) {
+    if (phoneDigits.length >= 10) {
       const existing = await prisma.printboothLead.findFirst({
         where: {
-          businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
+          businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
           phone: { endsWith: phoneDigits },
         },
-        select: { id: true, clientName: true, phone: true },
+        select: { id: true },
       });
       if (existing) {
         return NextResponse.json(
-          {
-            success: false,
-            error: `This phone number (${rawPhone}) already exists in the CRM for ${existing.clientName}.`,
-            existingLead: existing,
-          },
+          { success: false, error: `This phone number (${rawPhone}) already exists in the CRM.` },
           { status: 409 }
         );
       }
     }
 
-    const notesList = body.notesList || ['', '', '', '', ''];
-    const leadDate = sanitizeLeadDate(body.leadDate);
     const assignedId =
       typeof body.id === 'string' &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id)
@@ -324,20 +316,20 @@ export async function POST(req: NextRequest) {
       data: {
         id: assignedId,
         businessId: canonicalBizId,
-        telecallerId: body.telecallerId || (isCallerActor ? auth.staffSession?.memberId : null) || null,
-        telecallerName: body.telecallerName || (isCallerActor ? auth.staffSession?.memberName : null) || null,
-        telecallerEmail: body.telecallerEmail || (isCallerActor ? auth.staffSession?.email : null) || null,
-        clientName: body.clientName || 'Merchant Inquiry',
-        phone: body.phone,
+        telecallerId: isCallerActor ? ownId : (body.telecallerId || ownId || null),
+        telecallerName: isCallerActor ? ownName : (body.telecallerName || ownName || null),
+        telecallerEmail: isCallerActor ? ownEmail : (body.telecallerEmail || ownEmail || null),
+        clientName: String(body.clientName || '').trim() || 'Merchant Inquiry',
+        phone: rawPhone,
         shopName: body.shopName || null,
         locationCategory: body.locationCategory || null,
         city: body.city || null,
         status: body.status || 'Interested',
-        callCount: typeof body.callCount === 'number' ? body.callCount : 0,
-        notesList: notesList,
-        leadDate,
+        callCount: typeof body.callCount === 'number' && Number.isFinite(body.callCount) ? Math.max(0, Math.floor(body.callCount)) : 0,
+        notesList: Array.isArray(body.notesList) ? body.notesList : ['', '', '', '', ''],
+        leadDate: sanitizeLeadDate(body.leadDate),
         kioskModel: body.kioskModel || null,
-        unitsOrdered: typeof body.unitsOrdered === 'number' ? body.unitsOrdered : 1,
+        unitsOrdered: typeof body.unitsOrdered === 'number' && Number.isFinite(body.unitsOrdered) ? Math.max(1, Math.floor(body.unitsOrdered)) : 1,
         installationCity: body.installationCity || null,
       },
     });
@@ -356,13 +348,12 @@ export async function POST(req: NextRequest) {
       console.warn('Printbooth lead activity tracking warning:', actErr);
     }
 
-    return NextResponse.json({
-      success: true,
-      lead: formatPrintboothLead(createdLead),
-    });
+    return NextResponse.json({ success: true, lead: formatPrintboothLead(createdLead) });
   } catch (error: any) {
-    console.error('Error creating printbooth lead:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'A lead with this phone number already exists.' }, { status: 409 });
+    }
+    return serverErrorResponse(error, 'POST /api/printbooth/crm-leads', 'Failed to create Printbooth lead.');
   }
 }
 
@@ -376,53 +367,55 @@ export async function PATCH(req: NextRequest) {
       isSuperAdmin: auth.saSession?.isSuperAdmin,
       staffRole: auth.staffSession?.role,
     });
+    const ownId = auth.staffSession?.memberId || auth.staffSession?.sub || '';
 
     const canonicalBizId = await resolveBusinessId('adjs');
-    const body = await req.json();
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
+    const body = await req.json().catch(() => ({}));
     const { id, ...updates } = body;
 
-    if (!id) {
+    if (!id || typeof id !== 'string') {
       return NextResponse.json({ success: false, error: 'Lead id is required' }, { status: 400 });
+    }
+
+    const existing = await prisma.printboothLead.findFirst({
+      where: {
+        id,
+        businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
+      },
+    });
+    if (!existing) {
+      return NextResponse.json({ success: false, error: 'Lead not found' }, { status: 404 });
+    }
+    if (isCallerActor && existing.telecallerId !== ownId) {
+      return NextResponse.json({ success: false, error: 'Forbidden: Cannot edit another caller lead.' }, { status: 403 });
     }
 
     const data: any = {};
     if (updates.clientName !== undefined) data.clientName = updates.clientName;
-    if (updates.phone !== undefined) data.phone = updates.phone;
+    if (updates.phone !== undefined) data.phone = String(updates.phone || '').trim();
     if (updates.status !== undefined) data.status = updates.status;
-    if (updates.callCount !== undefined) data.callCount = updates.callCount;
+    if (updates.callCount !== undefined) data.callCount = Math.max(0, Math.floor(Number(updates.callCount) || 0));
     if (updates.notesList !== undefined) data.notesList = updates.notesList;
     if (updates.leadDate !== undefined) data.leadDate = sanitizeLeadDate(updates.leadDate);
     if (updates.shopName !== undefined) data.shopName = updates.shopName;
     if (updates.locationCategory !== undefined) data.locationCategory = updates.locationCategory;
     if (updates.city !== undefined) data.city = updates.city ? String(updates.city).trim() : null;
     if (updates.kioskModel !== undefined) data.kioskModel = updates.kioskModel;
-    if (updates.unitsOrdered !== undefined) data.unitsOrdered = updates.unitsOrdered;
+    if (updates.unitsOrdered !== undefined) data.unitsOrdered = Math.max(1, Math.floor(Number(updates.unitsOrdered) || 1));
     if (updates.installationCity !== undefined) data.installationCity = updates.installationCity;
 
-    const existing = await prisma.printboothLead.findFirst({
-      where: {
-        id,
-        businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
-      },
-    });
-
-    if (!existing) {
-      return NextResponse.json({ success: false, error: 'Lead not found' }, { status: 404 });
-    }
-
-    const updated = await prisma.printboothLead.update({
-      where: { id },
-      data,
-    });
+    const updated = await prisma.printboothLead.update({ where: { id }, data });
 
     if (isCallerActor) {
       const { actions, hasCallTouch } = detectPatchActivityActions(updates, existing);
       if (hasCallTouch) {
-        const targetMemberId = updated.telecallerId || auth.staffSession?.memberId;
         try {
           await recordCrmLeadActivity({
             businessSlug: 'adjs',
-            memberId: targetMemberId,
+            memberId: updated.telecallerId || ownId,
             leadId: updated.id,
             hasCallTouch: true,
             actions,
@@ -434,24 +427,31 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
-      success: true,
-      lead: formatPrintboothLead(updated),
-    });
+    return NextResponse.json({ success: true, lead: formatPrintboothLead(updated) });
   } catch (error: any) {
-    console.error('Error updating printbooth lead:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'Another lead already uses this phone number.' }, { status: 409 });
+    }
+    return serverErrorResponse(error, 'PATCH /api/printbooth/crm-leads', 'Failed to update Printbooth lead.');
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
-    const authorized = await isAuthorized();
-    if (!authorized) {
+    const auth = await getAuthContext();
+    if (!auth.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const isCallerActor = isCallerActivityActor({
+      isSuperAdmin: auth.saSession?.isSuperAdmin,
+      staffRole: auth.staffSession?.role,
+    });
+    const ownId = auth.staffSession?.memberId || auth.staffSession?.sub || '';
 
     const canonicalBizId = await resolveBusinessId('adjs');
+    if (!canonicalBizId) {
+      return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
@@ -459,18 +459,20 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Lead id is required' }, { status: 400 });
     }
 
-    await prisma.printboothLead.deleteMany({
+    const del = await prisma.printboothLead.deleteMany({
       where: {
         id,
-        businessId: { in: [canonicalBizId, 'adjs', 'printbooth'] },
+        businessId: { in: [canonicalBizId, 'adjs', 'printbooth', '7'] },
+        ...(isCallerActor ? { telecallerId: ownId } : {}),
       },
     });
+    if (del.count === 0) {
+      return NextResponse.json({ success: false, error: 'Lead not found or not permitted.' }, { status: 404 });
+    }
 
     await deleteLeadActivities('adjs', id).catch(() => {});
-
     return NextResponse.json({ success: true, message: 'Lead deleted successfully' });
-  } catch (error: any) {
-    console.error('Error deleting printbooth lead:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    return serverErrorResponse(error, 'DELETE /api/printbooth/crm-leads', 'Failed to delete Printbooth lead.');
   }
 }

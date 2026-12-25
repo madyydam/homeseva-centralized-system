@@ -60,18 +60,38 @@ export interface MemberCredentialsEmailParams {
   to: string;
   memberName: string;
   companyName: string;
-  subcompany?: string;
+  subcompany?: string | undefined;
   role: string;
   email: string;
-  password: string;
-  pin: string;
   businessSlug: string;
-  loginUrl?: string;
+  passwordHint?: string | undefined;
+  isReminderOnly?: boolean | undefined;
+  loginUrl?: string | undefined;
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeLoginUrl(rawUrl: string | undefined, fallbackBase: string): string {
+  if (!rawUrl || !rawUrl.trim()) return fallbackBase;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') {
+      return parsed.toString().replace(/\/+$/, '');
+    }
+  } catch {}
+  return fallbackBase;
 }
 
 /**
- * Dispatches an ultra-clean, colorful, modern card email to newly allotted staff members
- * Contains Company, Subcompany, Role, Login Email, Password, and Security PIN.
+ * Dispatches an HTML-escaped onboarding / access reminder card email to staff members.
+ * Never transmits permanent plaintext passwords or PINs over email (B78).
  */
 export async function sendMemberWelcomeCredentialsEmail(params: MemberCredentialsEmailParams) {
   const {
@@ -81,22 +101,37 @@ export async function sendMemberWelcomeCredentialsEmail(params: MemberCredential
     subcompany,
     role,
     email,
-    password,
-    pin,
-    businessSlug,
+    passwordHint,
+    isReminderOnly,
   } = params;
 
   const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').trim();
-  const appBase = rawAppUrl && !rawAppUrl.includes('localhost') && !rawAppUrl.includes('vercel.app')
+  const appBase = rawAppUrl && !rawAppUrl.includes('localhost') && !rawAppUrl.includes('vercel.app') && rawAppUrl.startsWith('https://')
     ? rawAppUrl.replace(/\/+$/, '')
     : 'https://erphomeseva.tech';
 
-  // Base domain link only (clean root domain, no deep / direct slug link)
-  const loginUrl = params.loginUrl || appBase;
-  const displayUrl = loginUrl.replace(/^https?:\/\//, '');
+  const loginUrl = sanitizeLoginUrl(params.loginUrl, appBase);
+  const displayUrl = loginUrl.replace(/^https:\/\//, '');
+
+  const safeMemberName = escapeHtml(memberName);
+  const safeCompanyName = escapeHtml(companyName);
+  const safeSubcompany = subcompany ? escapeHtml(subcompany) : '';
+  const safeRole = escapeHtml(role);
+  const safeEmail = escapeHtml(email);
+  const safeLoginUrl = escapeHtml(loginUrl);
+  const safeDisplayUrl = escapeHtml(displayUrl);
+  const safeHint = escapeHtml(
+    passwordHint ||
+      (isReminderOnly
+        ? 'Use your existing password and PIN, or ask your Super Administrator to issue a reset.'
+        : 'Provided securely by your Super Administrator. Please change your password after signing in.')
+  );
 
   const targetSubcompany = subcompany || companyName;
-  const subject = `welcome to homeseva erp ${targetSubcompany}`;
+  const subject = isReminderOnly
+    ? `HomeSeva ERP Access Reminder - ${targetSubcompany}`
+    : `Welcome to HomeSeva ERP - ${targetSubcompany}`;
+  const safeSubject = escapeHtml(subject);
 
   const html = `
 <!DOCTYPE html>
@@ -104,288 +139,101 @@ export async function sendMemberWelcomeCredentialsEmail(params: MemberCredential
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${subject}</title>
+  <title>${safeSubject}</title>
   <style>
-    body {
-      margin: 0;
-      padding: 0;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-      background-color: #f1f5f9;
-      color: #0f172a;
-      -webkit-font-smoothing: antialiased;
-    }
-    .email-container {
-      max-width: 620px;
-      margin: 25px auto;
-      background-color: #ffffff;
-      border-radius: 24px;
-      overflow: hidden;
-      box-shadow: 0 20px 40px -15px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(226, 232, 240, 0.8);
-    }
-    .header-banner {
-      background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 50%, #4f46e5 100%);
-      padding: 36px 32px 32px;
-      text-align: left;
-      color: #ffffff;
-    }
-    .brand-pill {
-      display: inline-block;
-      background: rgba(255, 255, 255, 0.18);
-      border: 1px solid rgba(255, 255, 255, 0.3);
-      padding: 5px 12px;
-      border-radius: 9999px;
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #ffffff;
-      margin-bottom: 14px;
-    }
-    .banner-title {
-      margin: 0;
-      font-size: 24px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
-      color: #ffffff;
-    }
-    .banner-subtitle {
-      margin: 6px 0 0;
-      font-size: 13.5px;
-      color: #bfdbfe;
-      line-height: 1.4;
-    }
-    .content-body {
-      padding: 32px;
-    }
-    .greeting {
-      font-size: 15px;
-      font-weight: 600;
-      color: #334155;
-      margin-bottom: 18px;
-      line-height: 1.5;
-    }
-    /* Colorful Full Card */
-    .cred-card {
-      background: #f8fafc;
-      border: 1.5px solid #e2e8f0;
-      border-radius: 18px;
-      padding: 22px 24px;
-      margin: 20px 0;
-    }
-    .card-header-badge {
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid #e2e8f0;
-    }
-    .company-title {
-      font-size: 17px;
-      font-weight: 800;
-      color: #0f172a;
-    }
-    .subcompany-badge {
-      display: inline-block;
-      background: #e0e7ff;
-      color: #3730a3;
-      padding: 3px 10px;
-      border-radius: 6px;
-      font-size: 11.5px;
-      font-weight: 700;
-      margin-left: 8px;
-    }
-    .cred-grid {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    .cred-grid td {
-      padding: 9px 0;
-      vertical-align: middle;
-    }
-    .cred-label {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: #64748b;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      width: 38%;
-    }
-    .cred-value {
-      font-size: 14px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .badge-role {
-      display: inline-block;
-      background: #eff6ff;
-      color: #1d4ed8;
-      border: 1px solid #bfdbfe;
-      padding: 4px 12px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 800;
-    }
-    .code-box {
-      display: inline-block;
-      background: #0f172a;
-      color: #f8fafc;
-      font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, Courier, monospace;
-      font-size: 14px;
-      font-weight: 700;
-      padding: 5px 12px;
-      border-radius: 8px;
-      letter-spacing: 0.04em;
-    }
-    .pin-box {
-      display: inline-block;
-      background: #ecfdf5;
-      color: #065f46;
-      border: 1px solid #a7f3d0;
-      font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, Courier, monospace;
-      font-size: 15px;
-      font-weight: 800;
-      padding: 4px 14px;
-      border-radius: 8px;
-      letter-spacing: 0.18em;
-    }
-    .cta-container {
-      text-align: center;
-      margin: 28px 0 16px;
-    }
-    .cta-btn {
-      display: inline-block;
-      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
-      color: #ffffff !important;
-      text-decoration: none;
-      font-size: 14px;
-      font-weight: 800;
-      padding: 13px 32px;
-      border-radius: 12px;
-      box-shadow: 0 10px 20px -5px rgba(37, 99, 235, 0.4);
-      letter-spacing: 0.01em;
-      text-align: center;
-    }
-    .steps-card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 14px;
-      padding: 16px 20px;
-      margin: 20px 0;
-    }
-    .steps-title {
-      font-size: 12px;
-      font-weight: 800;
-      color: #1e293b;
-      margin: 0 0 8px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .steps-list {
-      margin: 0;
-      padding-left: 18px;
-      font-size: 12.5px;
-      color: #475569;
-      line-height: 1.6;
-    }
-    .footer {
-      background: #f8fafc;
-      border-top: 1px solid #e2e8f0;
-      padding: 22px 32px;
-      text-align: center;
-      font-size: 11px;
-      color: #94a3b8;
-      line-height: 1.6;
-    }
-    .signature {
-      font-size: 11px;
-      color: #64748b;
-      font-style: italic;
-      margin-top: 12px;
-      text-align: center;
-      letter-spacing: 0.02em;
-    }
+    body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; color: #0f172a; }
+    .email-container { max-width: 620px; margin: 25px auto; background-color: #ffffff; border-radius: 24px; overflow: hidden; box-shadow: 0 20px 40px -15px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(226, 232, 240, 0.8); }
+    .header-banner { background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 50%, #4f46e5 100%); padding: 36px 32px 32px; color: #ffffff; }
+    .brand-pill { display: inline-block; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3); padding: 5px 12px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #ffffff; margin-bottom: 14px; }
+    .banner-title { margin: 0; font-size: 24px; font-weight: 800; color: #ffffff; }
+    .banner-subtitle { margin: 6px 0 0; font-size: 13.5px; color: #bfdbfe; }
+    .content-body { padding: 32px; }
+    .greeting { font-size: 15px; font-weight: 600; color: #334155; margin-bottom: 18px; line-height: 1.5; }
+    .cred-card { background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 18px; padding: 22px 24px; margin: 20px 0; }
+    .card-header-badge { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; }
+    .company-title { font-size: 17px; font-weight: 800; color: #0f172a; }
+    .subcompany-badge { display: inline-block; background: #e0e7ff; color: #3730a3; padding: 3px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; margin-left: 8px; }
+    .cred-grid { width: 100%; border-collapse: collapse; }
+    .cred-grid td { padding: 9px 0; vertical-align: middle; }
+    .cred-label { font-size: 11.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; width: 38%; }
+    .cred-value { font-size: 14px; font-weight: 700; color: #0f172a; }
+    .badge-role { display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 4px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 800; }
+    .cta-container { text-align: center; margin: 28px 0 16px; }
+    .cta-btn { display: inline-block; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 800; padding: 13px 32px; border-radius: 12px; }
+    .steps-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px 20px; margin: 20px 0; }
+    .steps-title { font-size: 12px; font-weight: 800; color: #1e293b; margin: 0 0 8px; text-transform: uppercase; }
+    .steps-list { margin: 0; padding-left: 18px; font-size: 12.5px; color: #475569; line-height: 1.6; }
+    .footer { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 22px 32px; text-align: center; font-size: 11px; color: #94a3b8; line-height: 1.6; }
+    .signature { font-size: 11px; color: #64748b; font-style: italic; margin-top: 12px; text-align: center; }
   </style>
 </head>
 <body>
   <div class="email-container">
-    <!-- Header -->
     <div class="header-banner">
       <div class="brand-pill">HOMESEVA ENTERPRISE ERP</div>
-      <h1 class="banner-title">Welcome to ${companyName}</h1>
-      <p class="banner-subtitle">Official credentials created by Super Administrator for your workspace portal.</p>
+      <h1 class="banner-title">Welcome to ${safeCompanyName}</h1>
+      <p class="banner-subtitle">${isReminderOnly ? 'Workspace access reminder from Super Administration.' : 'Your staff account has been configured on HomeSeva Central ERP.'}</p>
     </div>
 
-    <!-- Content -->
     <div class="content-body">
       <div class="greeting">
-        Hello <strong>${memberName}</strong>,<br>
-        Your staff credentials have been officially configured on HomeSeva Central ERP. Here are your access details:
+        Hello <strong>${safeMemberName}</strong>,<br>
+        ${isReminderOnly ? 'Here is a reminder of your assigned workspace details:' : 'Your staff account is active. For security, passwords and PINs are never sent in plain text over email.'}
       </div>
 
-      <!-- Full Colorful Credential Card -->
       <div class="cred-card">
         <div class="card-header-badge">
-          <span class="company-title">${companyName}</span>
-          ${subcompany ? `<span class="subcompany-badge">${subcompany}</span>` : ''}
+          <span class="company-title">${safeCompanyName}</span>
+          ${safeSubcompany ? `<span class="subcompany-badge">${safeSubcompany}</span>` : ''}
         </div>
 
         <table class="cred-grid">
           <tr>
             <td class="cred-label">Company</td>
-            <td class="cred-value"><strong>${companyName}</strong></td>
+            <td class="cred-value"><strong>${safeCompanyName}</strong></td>
           </tr>
-          ${subcompany ? `
+          ${safeSubcompany ? `
           <tr>
             <td class="cred-label">Subcompany</td>
-            <td class="cred-value"><strong>${subcompany}</strong></td>
+            <td class="cred-value"><strong>${safeSubcompany}</strong></td>
           </tr>` : ''}
           <tr>
             <td class="cred-label">Role</td>
-            <td class="cred-value"><span class="badge-role">${role}</span></td>
+            <td class="cred-value"><span class="badge-role">${safeRole}</span></td>
           </tr>
           <tr>
             <td class="cred-label">Email</td>
-            <td class="cred-value"><span style="font-family: monospace; color: #1e40af; font-size: 13.5px;">${email}</span></td>
+            <td class="cred-value"><span style="font-family: monospace; color: #1e40af; font-size: 13.5px;">${safeEmail}</span></td>
           </tr>
           <tr>
-            <td class="cred-label">Pass</td>
-            <td class="cred-value"><span class="code-box">${password}</span></td>
-          </tr>
-          <tr>
-            <td class="cred-label">PIN</td>
-            <td class="cred-value"><span class="pin-box">${pin}</span></td>
+            <td class="cred-label">Credentials</td>
+            <td class="cred-value" style="font-size: 12.5px; color: #334155;">${safeHint}</td>
           </tr>
         </table>
       </div>
 
-      <!-- Action Button -->
       <div class="cta-container">
-        <a href="${loginUrl}" class="cta-btn" target="_blank" rel="noopener noreferrer">
+        <a href="${safeLoginUrl}" class="cta-btn" target="_blank" rel="noopener noreferrer">
           Launch Workspace Portal &rarr;
         </a>
       </div>
 
-      <!-- Quick Instructions -->
       <div class="steps-card">
-        <div class="steps-title">🔑 How to Sign In:</div>
+        <div class="steps-title">How to Sign In:</div>
         <ol class="steps-list">
-          <li>Open browser and go to: <a href="${loginUrl}" style="color: #2563eb; font-weight: 700; text-decoration: underline;">${displayUrl}</a></li>
-          <li>Select your company: <strong>${companyName}</strong></li>
-          <li>Select your role: <strong>${role}</strong></li>
-          <li>Enter your email: <strong>${email}</strong></li>
-          <li>Enter your password and PIN to access your workspace</li>
+          <li>Open browser and go to: <a href="${safeLoginUrl}" style="color: #2563eb; font-weight: 700; text-decoration: underline;">${safeDisplayUrl}</a></li>
+          <li>Select your company: <strong>${safeCompanyName}</strong></li>
+          <li>Select your role: <strong>${safeRole}</strong></li>
+          <li>Enter your email: <strong>${safeEmail}</strong></li>
+          <li>Sign in using the temporary password and PIN shared with you separately by your administrator, then update your password.</li>
         </ol>
       </div>
-
-      <p style="font-size: 11.5px; color: #64748b; line-height: 1.5; margin: 18px 0 0; text-align: center;">
-        Portal Link: <a href="${loginUrl}" style="color: #2563eb; word-break: break-all; font-weight: 600;">${displayUrl}</a>
-      </p>
     </div>
 
-    <!-- Footer with corporate signature -->
     <div class="footer">
       <div><strong>Confidential Enterprise Document</strong></div>
       <div>This message was automatically dispatched by HomeSeva Central ERP on behalf of Super Administration.</div>
-      <div class="signature">Regards, Madhur Dhadve</div>
+      <div class="signature">Regards, HomeSeva Administration</div>
     </div>
   </div>
 </body>

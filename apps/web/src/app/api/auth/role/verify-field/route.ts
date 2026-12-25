@@ -1,32 +1,58 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@homeseva/db';
 import { verifyCredential } from '@/lib/crypto';
+import {
+  asNonEmptyString,
+  asString,
+  checkRateLimit,
+  computeLockoutUpdate,
+  getClientIp,
+  serverErrorResponse,
+} from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Real-time Credential Field Verification for 3D Lock Animation.
- * Strictly verifies against individual staff member credentials:
- * Business + Subcompany/Branch + Role + Registered Email + (Password or PIN).
- *
- * Password lock opens ONLY when Company + Subcompany + Role + Email + Password match.
- * PIN lock opens ONLY when Company + Subcompany + Role + Email + PIN match.
+ * Hardened (B17, B18):
+ * - Empty stored PIN is NEVER treated as matched.
+ * - Single-factor verification NEVER resets failedAttempts/lockedUntil.
+ * - PIN probe requires supplying the matching password in the same request.
+ * - Atomic lockout increments & expired-window reset.
  */
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { businessSlug, roleId, email, field, value } = body;
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`role_verify:${ip}`, 20, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          matched: false,
+          locked: true,
+          error: `Too many verification attempts. Retry in ${rl.retryAfterSeconds}s.`,
+        },
+        { status: 429 }
+      );
+    }
 
-    if (!businessSlug || !roleId || !field || typeof value !== 'string') {
+    const body = await req.json().catch(() => ({}));
+    const rawSlug = asNonEmptyString(body?.businessSlug);
+    const cleanRole = asNonEmptyString(body?.roleId);
+    const cleanEmail = asNonEmptyString(body?.email).toLowerCase();
+    const field = asNonEmptyString(body?.field);
+    const rawValue = asString(body?.value);
+    const passwordForPin = asString(body?.password);
+
+    if (!rawSlug || !cleanRole || (field !== 'password' && field !== 'pin') || typeof body?.value !== 'string') {
       return NextResponse.json({ success: false, matched: false, error: 'Invalid input parameters.' }, { status: 400 });
     }
 
-    const cleanVal = value.trim();
+    const cleanVal = field === 'password' ? rawValue : rawValue.trim();
     if (!cleanVal) {
       return NextResponse.json({ success: true, matched: false });
     }
 
-    const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail) {
       return NextResponse.json({
         success: false,
@@ -35,8 +61,10 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    const rawSlug = businessSlug.trim();
-    const canonicalSlug = rawSlug === 'crockery-rental' ? 'horeca-essentials' : (rawSlug === 'printbooth' ? 'adjs' : rawSlug);
+    const lowerSlug = rawSlug.toLowerCase();
+    const canonicalSlug = (lowerSlug === 'crockery-rental' || lowerSlug === 'essentials-sales')
+      ? 'horeca-essentials'
+      : ((lowerSlug === 'printbooth' || lowerSlug === '7') ? 'adjs' : (lowerSlug === '3' ? 'gentle-hair-wigs' : lowerSlug));
 
     const business = await prisma.business.findFirst({
       where: { slug: canonicalSlug, isActive: true },
@@ -44,12 +72,9 @@ export async function POST(req: NextRequest) {
     });
 
     if (!business || !business.isActive) {
-      return NextResponse.json({ success: false, matched: false, error: 'Business workspace not found or inactive.' }, { status: 404 });
+      return NextResponse.json({ success: false, matched: false, error: 'Invalid credentials.' }, { status: 401 });
     }
 
-    const cleanRole = roleId.trim();
-
-    // ── Individual Member Lookup: Business + Role + Email ──
     const targetMember = await prisma.roleMember.findFirst({
       where: {
         businessId: business.id,
@@ -60,74 +85,69 @@ export async function POST(req: NextRequest) {
     });
 
     if (!targetMember) {
-      // Check if this member is assigned to any other role in this business
-      const otherRoles = await prisma.roleMember.findMany({
-        where: {
-          businessId: business.id,
-          email: cleanEmail,
-          isActive: true,
-        },
-        select: { roleId: true },
-      });
-
-      if (otherRoles.length > 0) {
-        const roleList = otherRoles.map((r) => `"${r.roleId}"`).join(', ');
-        return NextResponse.json({
-          success: false,
-          matched: false,
-          wrongRole: true,
-          error: `Access Denied: You are not authorized for role "${cleanRole}". Your assigned role(s): ${roleList}.`,
-        }, { status: 403 });
-      }
-
       return NextResponse.json({
         success: false,
         matched: false,
-        error: `No member account found with email "${cleanEmail}" in this workspace.`,
+        error: 'Invalid credentials.',
       }, { status: 401 });
     }
 
-    // ── Lockout Defense on this Individual Member ──
-    if (targetMember.lockedUntil) {
-      const lockExpiry = new Date(targetMember.lockedUntil).getTime();
-      const now = Date.now();
-      if (lockExpiry > now) {
-        const remainingMinutes = Math.ceil((lockExpiry - now) / (60 * 1000));
-        return NextResponse.json({
-          success: false,
-          matched: false,
-          locked: true,
-          error: `Your account is locked due to 5 consecutive failed attempts. Retry in ${remainingMinutes}m.`,
-        }, { status: 403 });
-      }
+    if (targetMember.lockedUntil && new Date(targetMember.lockedUntil).getTime() > Date.now()) {
+      const remainingMinutes = Math.ceil((new Date(targetMember.lockedUntil).getTime() - Date.now()) / (60 * 1000));
+      return NextResponse.json({
+        success: false,
+        matched: false,
+        locked: true,
+        error: `Your account is locked due to 5 consecutive failed attempts. Retry in ${remainingMinutes}m.`,
+      }, { status: 403 });
     }
 
-    // ── Cryptographic Verification ──
     let matched = false;
     if (field === 'password') {
       const res = await verifyCredential(cleanVal, targetMember.password);
       matched = res.isValid;
     } else if (field === 'pin') {
-      if (!targetMember.pin || !targetMember.pin.trim()) {
-        matched = true;
+      // Gate PIN verification behind password authentication & never treat empty stored PIN as matched
+      if (!passwordForPin || !targetMember.pin || !targetMember.pin.trim()) {
+        matched = false;
       } else {
-        const res = await verifyCredential(cleanVal, targetMember.pin);
-        matched = res.isValid;
+        const passRes = await verifyCredential(passwordForPin, targetMember.password);
+        if (passRes.isValid) {
+          const pinRes = await verifyCredential(cleanVal, targetMember.pin);
+          matched = pinRes.isValid;
+        }
       }
     }
 
     if (!matched) {
-      const newAttempts = (targetMember.failedAttempts || 0) + 1;
-      const updatePayload: Record<string, any> = { failedAttempts: newAttempts };
-      if (newAttempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 1 * 60 * 1000);
-      }
-      await prisma.roleMember.update({
-        where: { id: targetMember.id },
-        data: updatePayload,
+      const updated = await prisma.$transaction(async (tx) => {
+        const fresh = await tx.roleMember.findUnique({
+          where: { id: targetMember.id },
+          select: { failedAttempts: true, lockedUntil: true },
+        });
+        const lockState = computeLockoutUpdate(fresh?.failedAttempts, fresh?.lockedUntil);
+        if (lockState.expiredPriorLock) {
+          return tx.roleMember.update({
+            where: { id: targetMember.id },
+            data: { failedAttempts: 1, lockedUntil: null },
+            select: { failedAttempts: true },
+          });
+        }
+        const inc = await tx.roleMember.update({
+          where: { id: targetMember.id },
+          data: { failedAttempts: { increment: 1 } },
+          select: { failedAttempts: true },
+        });
+        if (inc.failedAttempts >= 5) {
+          await tx.roleMember.update({
+            where: { id: targetMember.id },
+            data: { lockedUntil: new Date(Date.now() + 60 * 1000) },
+          });
+        }
+        return inc;
       });
 
-      const remaining = 5 - newAttempts;
+      const remaining = 5 - updated.failedAttempts;
       const warningMsg = remaining > 0 && remaining <= 3
         ? ` (${remaining} attempt(s) remaining before 1-minute lock)`
         : '';
@@ -139,25 +159,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Success! Reset failed attempts if any
-    if (targetMember.failedAttempts > 0) {
-      await prisma.roleMember.update({
-        where: { id: targetMember.id },
-        data: { failedAttempts: 0, lockedUntil: null },
-      });
-    }
-
+    // Never reset lockout on single-factor verify-field checks.
     return NextResponse.json({
       success: true,
       matched: true,
-      memberName: targetMember.name,
     });
-  } catch (err: any) {
-    console.error('Error verifying role field:', err);
-    return NextResponse.json({
-      success: false,
-      matched: false,
-      error: 'An unexpected verification error occurred. Please try again.',
-    }, { status: 500 });
+  } catch (err: unknown) {
+    return serverErrorResponse(err, 'role/verify-field', 'An unexpected verification error occurred. Please try again.');
   }
 }

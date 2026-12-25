@@ -642,16 +642,33 @@ export function parseInvoiceTextToDraft(rawText: string): Partial<Invoice> {
   const printedTotal = printedTotalMatch ? round2(cleanNum(printedTotalMatch[1])) : 0;
 
   let taxRate = 18;
+  const VALID_GST_SLABS = new Set([0, 5, 12, 18, 28]);
   const gstPctMatch = normalized.match(/GST\s*@\s*(\d+(?:\.\d+)?)\s*%/i);
   if (gstPctMatch) {
-    taxRate = cleanNum(gstPctMatch[1]);
+    const parsedSlab = cleanNum(gstPctMatch[1]);
+    if (parsedSlab >= 0 && parsedSlab <= 28) taxRate = parsedSlab;
   } else {
-    const cgstPctMatch = normalized.match(
-      /(?:Rate\s*Amount|HSN\/SAC[\s\S]*?Taxable)[\s\S]*?(?:\.\d{2}|\b)(\d{1,2}(?:\.\d+)?)\s*%/i
-    );
-    if (cgstPctMatch) {
-      const half = cleanNum(cgstPctMatch[1]);
-      if (half > 0) taxRate = half * 2;
+    // Bounded line-scoped lookup near CGST/SGST or HSN/SAC summary header (avoids ReDoS — B52)
+    let matchedHalfRate = 0;
+    const taxHeaderIdx = lines.findIndex((l) => /\b(?:hsn\/sac|rate\s*amount|cgst|sgst)\b/i.test(l));
+    if (taxHeaderIdx !== -1) {
+      const scanLines = lines.slice(taxHeaderIdx, Math.min(lines.length, taxHeaderIdx + 12));
+      for (const scanLine of scanLines) {
+        const pctMatches = scanLine.match(/(\d{1,2}(?:\.\d+)?)\s*%/g);
+        if (!pctMatches) continue;
+        for (const token of pctMatches) {
+          const val = cleanNum(token.replace('%', ''));
+          const doubled = Math.round(val * 2 * 100) / 100;
+          if (val > 0 && VALID_GST_SLABS.has(doubled)) {
+            matchedHalfRate = val;
+            break;
+          }
+        }
+        if (matchedHalfRate > 0) break;
+      }
+    }
+    if (matchedHalfRate > 0) {
+      taxRate = matchedHalfRate * 2;
     } else if (
       !/\b(?:cgst|sgst|igst)\b/i.test(normalized) &&
       subtotal > 0 &&

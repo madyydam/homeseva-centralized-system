@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS public.super_admin_credentials (
   pin8_hash TEXT NOT NULL,
   failed_attempts INT NOT NULL DEFAULT 0,
   locked_until TIMESTAMPTZ,
+  token_version INT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -209,7 +210,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.role_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id TEXT NOT NULL,
+  business_id TEXT NOT NULL REFERENCES public.businesses(id) ON DELETE CASCADE,
   role_id TEXT NOT NULL,
   name TEXT NOT NULL,
   email TEXT NOT NULL,
@@ -217,6 +218,7 @@ CREATE TABLE IF NOT EXISTS public.role_members (
   pin TEXT NOT NULL,
   failed_attempts INT NOT NULL DEFAULT 0,
   locked_until TIMESTAMPTZ,
+  token_version INT NOT NULL DEFAULT 0,
   subcompany_slug TEXT DEFAULT 'SHARED',
   is_active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -226,6 +228,7 @@ CREATE TABLE IF NOT EXISTS public.role_members (
 
 ALTER TABLE public.role_members ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0;
 ALTER TABLE public.role_members ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+ALTER TABLE public.role_members ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0;
 ALTER TABLE public.role_members ADD COLUMN IF NOT EXISTS subcompany_slug TEXT DEFAULT 'SHARED';
 
 -- -----------------------------------------------------------------------------
@@ -327,7 +330,7 @@ CREATE TABLE IF NOT EXISTS public.backup_packages (
 -- 10. UNIVERSAL MULTI-TENANT WORKSPACE PERSISTENCE
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.business_workspace_data (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
   business_id TEXT NOT NULL REFERENCES public.businesses(id) ON DELETE CASCADE,
   section TEXT NOT NULL DEFAULT 'main',
   data JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -419,18 +422,4 @@ ON CONFLICT (slug) DO UPDATE SET
   is_active = true,
   updated_at = NOW();
 
--- -----------------------------------------------------------------------------
--- 14. UNIVERSAL MULTI-TENANT WORKSPACE PERSISTENCE (Future-Scalable)
--- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS public.business_workspace_data (
-  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  business_id TEXT NOT NULL REFERENCES public.businesses(id) ON DELETE CASCADE,
-  section TEXT NOT NULL DEFAULT 'main',
-  data JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT unq_business_section UNIQUE (business_id, section)
-);
-
-CREATE INDEX IF NOT EXISTS idx_bwd_business_id ON public.business_workspace_data (business_id);
 

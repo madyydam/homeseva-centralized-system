@@ -60,7 +60,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       godown += it.in_godown;
       clean += it.in_cleaning;
       written += it.written_off;
-      if (it.low_stock_threshold && it.in_godown <= it.low_stock_threshold) {
+      if (it.low_stock_threshold !== undefined && it.low_stock_threshold !== null && it.in_godown <= it.low_stock_threshold) {
         lowStock.push(it);
       }
     }
@@ -360,6 +360,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           Details
                         </button>
+                        {role !== 'accountant' && (
                         <button
                           onClick={() => onDispatchClick(booking)}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 active:scale-95"
@@ -367,6 +368,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <Truck className="h-3.5 w-3.5" />
                           <span>Start Loading</span>
                         </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -435,6 +437,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           Details
                         </button>
+                        {role !== 'accountant' && (
                         <button
                           onClick={() => onReturnClick(booking)}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 active:scale-95"
@@ -442,6 +445,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>Count & Return</span>
                         </button>
+                        )}
                       </div>
                     </div>
                   );

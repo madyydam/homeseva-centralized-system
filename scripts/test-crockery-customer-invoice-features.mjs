@@ -772,7 +772,7 @@ test('Homeseva template enlarges logo/typography, InvoicesView swaps Share2 for 
   assert.ok(cleanSrc.includes('markAllWashed()'));
 
   const dispSrc = readFileSync(path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/DispatchModal.tsx'), 'utf8');
-  assert.ok(dispSrc.includes('counts[bi.item_id]?.total ?? bi.quantity'));
+  assert.ok(dispSrc.includes('counts[bi.id]?.total ?? bi.quantity'));
 
   const upSrc = readFileSync(path.join(repoRoot, 'apps/web/src/businesses/horeca-essentials/crockery-rental/components/UploadInvoiceModal.tsx'), 'utf8');
   assert.ok(upSrc.includes('ocrText') && !upSrc.includes("formData.append('file', file);\n\n      if (isImage)"));
@@ -1368,7 +1368,7 @@ test('Upload reset, step=any decimal safety, async DB save, zero-tax templates &
   assert.match(createSrc, /createInvoiceAsync\(created\)/);
   assert.match(createSrc, /setSelectedCustomerId\(matchedSavedCustomer\?\.id \|\| ''\)/);
 
-  assert.match(syncSrc, /case 'delete_invoice':[\s\S]*isManagerOrOwnerAuthorized\(\)/);
+  assert.match(syncSrc, /delete_invoice:\s*\['owner',\s*'manager'\]/);
   assert.match(syncSrc, /case 'delete_invoice':[\s\S]*businessId:\s*bizWhere/);
   assert.match(syncSrc, /case 'record_payment':[\s\S]*crockeryPayment\.upsert\(/);
 

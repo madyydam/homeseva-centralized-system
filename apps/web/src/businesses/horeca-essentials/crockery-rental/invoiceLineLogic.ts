@@ -14,6 +14,7 @@ export interface EditableInvoiceLine {
   isCustom?: boolean | undefined;
   catalogItemId?: string | undefined;
   hasCustomerRate?: boolean | undefined;
+  hasManualRateOverride?: boolean | undefined;
 }
 
 export interface CatalogRateLookupOptions {
@@ -93,9 +94,9 @@ export function groupInvoiceTaxByHsn(
   const rows: HsnTaxBreakdownRow[] = [];
   for (const [hsnSac, rawTaxable] of byHsn.entries()) {
     const taxableValue = Math.round(rawTaxable * 100) / 100;
-    const cgstAmount = halfTaxRate > 0 ? Math.round(taxableValue * (halfTaxRate / 100) * 100) / 100 : 0;
-    const sgstAmount = cgstAmount;
-    const totalTaxAmount = Math.round((cgstAmount + sgstAmount) * 100) / 100;
+    const totalTaxAmount = taxRate > 0 ? Math.round(taxableValue * (Number(taxRate) / 100) * 100) / 100 : 0;
+    const cgstAmount = totalTaxAmount > 0 ? Math.round((totalTaxAmount / 2) * 100) / 100 : 0;
+    const sgstAmount = Math.round((totalTaxAmount - cgstAmount) * 100) / 100;
     rows.push({
       hsnSac,
       taxableValue,
@@ -269,6 +270,9 @@ export function applyLineUpdates(
       next.isCustom = true;
     }
   }
+  if (updates.rate !== undefined && updates.hasManualRateOverride === undefined) {
+    next.hasManualRateOverride = true;
+  }
 
   const q = Number.isFinite(Number(next.quantity)) && Number(next.quantity) >= 0 ? Number(next.quantity) : 0;
   const r = Number.isFinite(Number(next.rate)) && Number(next.rate) >= 0 ? Number(next.rate) : 0;
@@ -303,6 +307,7 @@ export function swapLineWithCatalogItem(
     isCustom: false,
     catalogItemId: catalogItem.id,
     hasCustomerRate: resolved.hasCustomerRate,
+    hasManualRateOverride: false,
   };
 }
 
@@ -312,7 +317,7 @@ export function reapplyCustomerRatesToLines(
   customerId: string | undefined
 ): EditableInvoiceLine[] {
   return lines.map((line) => {
-    if (line.isCustom || !line.catalogItemId) return line;
+    if (line.isCustom || line.hasManualRateOverride || !line.catalogItemId) return line;
     const resolved = resolveCustomerRateForItem(customerRates, customerId, line.catalogItemId);
     return {
       ...line,

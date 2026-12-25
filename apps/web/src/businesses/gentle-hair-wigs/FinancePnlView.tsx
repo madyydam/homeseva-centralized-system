@@ -237,14 +237,23 @@ export function FinancePnlView({ branch, data, onDataChange, userRole }: Finance
             ))}
           </select>
 
-          {/* Year Selector */}
+          {/* Year Selector (dynamic range — B72) */}
           <select
             value={selectedYear}
             onChange={(e) => setSelectedYear(e.target.value)}
             className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 focus:border-amber-500 focus:outline-none"
           >
-            <option value="2026">2026</option>
-            <option value="2025">2025</option>
+            {(() => {
+              const currentYear = new Date().getFullYear();
+              const years = Array.from(
+                new Set([currentYear + 1, currentYear, currentYear - 1, currentYear - 2, Number(selectedYear) || currentYear])
+              ).sort((a, b) => b - a);
+              return years.map((yr) => (
+                <option key={yr} value={String(yr)}>
+                  {yr}
+                </option>
+              ));
+            })()}
           </select>
 
           <span className="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">

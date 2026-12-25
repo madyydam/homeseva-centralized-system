@@ -153,6 +153,7 @@ export interface Invoice {
   financial_year: string;
   booking_id: string;
   booking_number: string;
+  customer_id?: string | undefined;
   customer_name: string;
   customer_phone: string;
   customer_address: string;

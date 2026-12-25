@@ -254,7 +254,7 @@ export function CrmView({
     if (lead) {
       adjsDb.addOrder({
         id: `PB-ORD-${Date.now().toString().slice(-4)}`,
-        orderNumber: `PB/2026/${String(leads.length + 101)}`,
+        orderNumber: `PB/${new Date().getFullYear()}/${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6).toUpperCase() : String(Date.now()).slice(-5)}`,
         merchantName: lead.clientName,
         phone: lead.phone,
         shopName: lead.shopName || lead.clientName,

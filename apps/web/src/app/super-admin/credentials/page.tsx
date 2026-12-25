@@ -26,8 +26,8 @@ export default function SuperAdminCredentialsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Super Admin Master Credentials Rotation Form
-  const [adminUsername, setAdminUsername] = useState('madyydam');
+  // Super Admin Master Credentials Rotation Form (never hardcode real username — B23)
+  const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPin4, setAdminPin4] = useState('');
   const [adminPin8, setAdminPin8] = useState('');
@@ -79,12 +79,16 @@ export default function SuperAdminCredentialsPage() {
       showNotification('error', 'Please enter at least one new value (Password, 4-Digit PIN, or 8-Digit PIN) to update.');
       return;
     }
-    if (adminPin4 && adminPin4.length !== 4) {
-      showNotification('error', 'PIN 1 must be exactly 4 digits.');
+    if (adminPassword && adminPassword.length < 12) {
+      showNotification('error', 'New password must be at least 12 characters long.');
       return;
     }
-    if (adminPin8 && adminPin8.length !== 8) {
-      showNotification('error', 'PIN 2 must be exactly 8 digits.');
+    if (adminPin4 && !/^\d{4}$/.test(adminPin4)) {
+      showNotification('error', 'PIN 1 must be exactly 4 numeric digits.');
+      return;
+    }
+    if (adminPin8 && !/^\d{8}$/.test(adminPin8)) {
+      showNotification('error', 'PIN 2 must be exactly 8 numeric digits.');
       return;
     }
 
@@ -95,10 +99,10 @@ export default function SuperAdminCredentialsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'update-super-admin',
-          username: adminUsername.trim(),
-          password: adminPassword || undefined,
-          pin4: adminPin4 || undefined,
-          pin8: adminPin8 || undefined,
+          newUsername: adminUsername.trim(),
+          newPassword: adminPassword || undefined,
+          newPin4: adminPin4 || undefined,
+          newPin8: adminPin8 || undefined,
         }),
       });
 
@@ -109,11 +113,15 @@ export default function SuperAdminCredentialsPage() {
 
       const data = await res.json();
       if (data.success) {
-        showNotification('success', 'Master Super Admin 4-Factor Credentials updated & hashed successfully in PostgreSQL!');
+        showNotification('success', 'Master Super Admin credentials updated. Please sign in again.');
         setAdminPassword('');
         setAdminPin4('');
         setAdminPin8('');
-        fetchCredentials();
+        if (data.requiresReauth) {
+          router.push('/super-admin/signin');
+        } else {
+          fetchCredentials();
+        }
       } else {
         showNotification('error', data.error || 'Failed to update master credentials');
       }

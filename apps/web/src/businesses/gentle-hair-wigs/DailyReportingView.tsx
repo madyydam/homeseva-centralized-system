@@ -467,25 +467,23 @@ export function DailyReportingView({
     }
   };
 
-  // Fetch report for selectedDate (Centralized across all studios)
-  const fetchReport = useCallback(async (targetDate: string) => {
+  // Fetch report for selectedDate (decoupled from staffName keystrokes + AbortController — B66)
+  const fetchReport = useCallback(async (targetDate: string, signal?: AbortSignal) => {
     setIsLoading(true);
     setErrorMsg('');
     const queryBranch = branch === 'all' || !branch ? 'all' : branch;
+    const hasCallerId = Boolean(currentTelecallerId && currentTelecallerId !== 'all');
     try {
-      const res = await fetch(`/api/gentle-hair-wigs/daily-reports?branch=${queryBranch}&date=${targetDate}`);
+      const res = await fetch(
+        `/api/gentle-hair-wigs/daily-reports?branch=${encodeURIComponent(queryBranch)}&date=${encodeURIComponent(targetDate)}`,
+        signal ? { signal } : undefined
+      );
       const data = await res.json();
       if (data.success && Array.isArray(data.reports)) {
-        const myReport = data.reports.find((r: any) => {
-          if (currentTelecallerId && currentTelecallerId !== 'all') {
-            return r.staffId === currentTelecallerId;
-          }
-          if (staffName && staffName.trim()) {
-            return r.staffName && r.staffName.trim().toLowerCase() === staffName.trim().toLowerCase();
-          }
-          return false;
-        });
-        // Only populate if report actually exists and was submitted by user (not just auto holiday placeholder)
+        const myReport = hasCallerId
+          ? data.reports.find((r: any) => r.staffId === currentTelecallerId)
+          : undefined;
+        // Only populate if report actually exists and was submitted by user
         if (myReport && (myReport.punchInTime || myReport.callsMade > 0 || myReport.workSummary)) {
           setSavedRecord(myReport);
           setStatus(myReport.status === 'HOLIDAY' ? 'HOLIDAY' : myReport.status === 'HALF_DAY' ? 'HALF_DAY' : myReport.status === 'LEAVE' ? 'LEAVE' : 'PRESENT');
@@ -498,37 +496,32 @@ export function DailyReportingView({
           setConvertedClients(myReport.convertedClients ? String(myReport.convertedClients) : '');
           setFollowUpsDue(myReport.followUpsDue ? String(myReport.followUpsDue) : '');
           setWorkSummary(myReport.workSummary || '');
-          if (myReport.staffName && myReport.staffName !== 'Telecaller' && !staffName) {
-            setStaffName(myReport.staffName);
+          if (myReport.staffName && myReport.staffName !== 'Telecaller') {
+            setStaffName((prev) => prev || myReport.staffName);
           }
           setIsSaved(true);
         } else {
-          // Reset fields to blank for this date
           setSavedRecord(null);
-          setStatus('PRESENT');
-          setPunchInTime('');
-          setPunchOutTime('');
-          setTotalHours('');
-          setCallsMade('');
-          setCallsConnected('');
-          setAppointmentsBooked('');
-          setConvertedClients('');
-          setFollowUpsDue('');
-          setWorkSummary('');
           setIsSaved(false);
         }
       }
 
-      // Fetch history for this telecaller (Centralized across all studios, isolated to active caller)
-      const histRes = await fetch(`/api/gentle-hair-wigs/daily-reports?branch=${queryBranch}&allDates=true`);
+      if (!hasCallerId) {
+        setHistoryList([]);
+        return;
+      }
+
+      // Fetch history strictly for active caller
+      const histRes = await fetch(
+        `/api/gentle-hair-wigs/daily-reports?branch=${encodeURIComponent(queryBranch)}&allDates=true`,
+        signal ? { signal } : undefined
+      );
       const histData = await histRes.json();
       if (histData.success && Array.isArray(histData.reports)) {
         const myReports = histData.reports
           .filter(
             (r: any) =>
-              (currentTelecallerId && currentTelecallerId !== 'all'
-                ? r.staffId === currentTelecallerId
-                : true) &&
+              r.staffId === currentTelecallerId &&
               (queryBranch === 'all' || !branch || r.branch === branch || r.branch === 'central') &&
               (r.punchInTime || r.callsMade > 0 || r.workSummary)
           )
@@ -536,14 +529,17 @@ export function DailyReportingView({
         setHistoryList(myReports);
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.warn('Could not load report for date:', err);
     } finally {
-      setIsLoading(false);
+      if (!signal?.aborted) setIsLoading(false);
     }
-  }, [branch, currentTelecallerId, staffName]);
+  }, [branch, currentTelecallerId]);
 
   useEffect(() => {
-    fetchReport(selectedDate);
+    const controller = new AbortController();
+    fetchReport(selectedDate, controller.signal);
+    return () => controller.abort();
   }, [fetchReport, selectedDate]);
 
   // Save / Submit Daily Report

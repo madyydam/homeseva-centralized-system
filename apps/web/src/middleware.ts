@@ -5,17 +5,26 @@ import { verifySession, SUPER_ADMIN_COOKIE, USER_SESSION_COOKIE } from './lib/au
  * Normalizes multi-tenant business slug aliases to canonical keys.
  * Matches canonical definitions in packages/db/src/businessResolver.ts
  */
-function normalizeBusinessSlug(slug: string | null | undefined): string {
+function safeDecodeLowerSlug(slug: string | null | undefined): string {
   if (!slug) return '';
-  const s = slug.toLowerCase().trim();
-  if (s === 'printbooth' || s === 'adjs') return 'adjs';
+  try {
+    return decodeURIComponent(slug).toLowerCase().trim();
+  } catch {
+    return slug.toLowerCase().trim();
+  }
+}
+
+function normalizeBusinessSlug(slug: string | null | undefined): string {
+  const s = safeDecodeLowerSlug(slug);
+  if (!s) return '';
+  if (s === 'printbooth' || s === 'adjs' || s === '7') return 'adjs';
   if (s === 'crockery-rental' || s === 'horeca-essentials' || s === 'essentials-sales') return 'horeca-essentials';
-  if (s === '3' || s === 'gentle-hair-wigs') return 'gentle-hair-wigs';
+  if (s === '3' || s === 'gentle-hair-wigs' || s === 'gentle') return 'gentle-hair-wigs';
   return s;
 }
 
-// Public API endpoints that must be accessible without prior authentication
-const PUBLIC_API_PREFIXES = [
+// Public API endpoints (exact path match) that must be accessible without prior authentication
+const PUBLIC_API_ROUTES = new Set([
   '/api/auth/member-login',
   '/api/auth/role/verify-field',
   '/api/auth/super-admin/login',
@@ -26,7 +35,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/logout',
   '/api/auth/verify',
   '/api/version',
-];
+]);
 
 /**
  * Returns a NextResponse.next() with strict Cache-Control headers
@@ -172,7 +181,8 @@ export async function middleware(req: NextRequest) {
 
     // Strict Sub-Company Vertical Isolation for HoReCa (Crockery Rental vs Essentials Sales)
     if (sessionCanonical === 'horeca-essentials' && requestedSlug) {
-      const isCrockeryRoute = requestedSlug.toLowerCase() === 'crockery-rental';
+      const normalizedRequested = safeDecodeLowerSlug(requestedSlug);
+      const isCrockeryRoute = normalizedRequested === 'crockery-rental';
       const isStaffCrockery = session.subcompanySlug === 'crockery-rental';
 
       if (isCrockeryRoute && !isStaffCrockery) {
@@ -195,15 +205,17 @@ export async function middleware(req: NextRequest) {
   // 4. API ROUTE GUARD (/api/*)
   // ─────────────────────────────────────────────────────────────
   if (pathname.startsWith('/api/')) {
-    // A. Allow public auth endpoints
-    if (PUBLIC_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+    // A. Allow exact public auth endpoints
+    if (PUBLIC_API_ROUTES.has(pathname)) {
       return NextResponse.next();
     }
 
-    // B. Super Admin protected API endpoints (/api/admin/*, /api/members, /api/email/test)
+    // B. Super Admin protected API endpoints (/api/admin/*, /api/members, /api/members/*, /api/email/*)
     const isSuperAdminApi =
       pathname.startsWith('/api/admin/') ||
+      pathname === '/api/admin' ||
       pathname === '/api/members' ||
+      pathname.startsWith('/api/members/') ||
       pathname.startsWith('/api/email/');
 
     const saToken = req.cookies.get(SUPER_ADMIN_COOKIE)?.value;
@@ -219,12 +231,12 @@ export async function middleware(req: NextRequest) {
       return NextResponse.next();
     }
 
-    // C. Tenant Business API Endpoints
+    // C. Tenant Business API Endpoints (unified cookie precedence with /api/auth/me: staff cookie checked first)
     const userToken = req.cookies.get(USER_SESSION_COOKIE)?.value;
     const userSession = userToken ? await verifySession(userToken) : null;
 
-    // Super Admin has universal API clearance
-    if (saSession && saSession.isSuperAdmin) {
+    // Staff session takes precedence when present (matches /api/auth/me); otherwise Super Admin has universal API clearance
+    if (!userSession && saSession && saSession.isSuperAdmin) {
       return NextResponse.next();
     }
 
@@ -261,8 +273,9 @@ export async function middleware(req: NextRequest) {
       }
     } else if (pathname.startsWith('/api/business/')) {
       const parts = pathname.split('/');
-      const requestedSlug = parts[3];
-      if (requestedSlug) {
+      const requestedSlugRaw = parts[3];
+      if (requestedSlugRaw) {
+        const requestedSlug = safeDecodeLowerSlug(requestedSlugRaw);
         const requestedCanonical = normalizeBusinessSlug(requestedSlug);
         if (requestedCanonical !== sessionCanonical) {
           return NextResponse.json(
