@@ -161,24 +161,75 @@ export async function POST(
       );
     }
 
-    // Optimistic concurrency check when expectedUpdatedAt is supplied (B44)
-    const expectedUpdatedAt = typeof body.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : null;
+    // Atomic optimistic concurrency check when expectedUpdatedAt is supplied (B44)
+    const expectedUpdatedAt = typeof body.expectedUpdatedAt === 'string' && body.expectedUpdatedAt.trim()
+      ? body.expectedUpdatedAt.trim()
+      : null;
+
     if (expectedUpdatedAt) {
-      const existing = await prisma.businessWorkspaceData.findUnique({
-        where: { businessId_section: { businessId: auth.business.id, section } },
-        select: { updatedAt: true },
+      const expectedDate = new Date(expectedUpdatedAt);
+      if (Number.isNaN(expectedDate.getTime())) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid expectedUpdatedAt timestamp.' },
+          { status: 400 }
+        );
+      }
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        const updated = await tx.businessWorkspaceData.updateMany({
+          where: {
+            businessId: auth.business!.id,
+            section,
+            updatedAt: expectedDate,
+          },
+          data: {
+            data: body.data,
+          },
+        });
+        if (updated.count === 1) {
+          const fresh = await tx.businessWorkspaceData.findUnique({
+            where: { businessId_section: { businessId: auth.business!.id, section } },
+            select: { section: true, updatedAt: true },
+          });
+          return { conflict: false as const, saved: fresh! };
+        }
+        const existing = await tx.businessWorkspaceData.findUnique({
+          where: { businessId_section: { businessId: auth.business!.id, section } },
+          select: { updatedAt: true },
+        });
+        if (existing) {
+          return { conflict: true as const, serverUpdatedAt: existing.updatedAt.toISOString() };
+        }
+        const created = await tx.businessWorkspaceData.create({
+          data: {
+            businessId: auth.business!.id,
+            section,
+            data: body.data,
+          },
+          select: { section: true, updatedAt: true },
+        });
+        return { conflict: false as const, saved: created };
       });
-      if (existing && existing.updatedAt.toISOString() !== expectedUpdatedAt) {
+
+      if (txResult.conflict) {
         return NextResponse.json(
           {
             success: false,
             error: 'Workspace was updated elsewhere. Please refresh and try again.',
             conflict: true,
-            serverUpdatedAt: existing.updatedAt.toISOString(),
+            serverUpdatedAt: txResult.serverUpdatedAt,
           },
           { status: 409 }
         );
       }
+
+      return NextResponse.json({
+        success: true,
+        businessId: auth.business.id,
+        slug: auth.business.slug,
+        section: txResult.saved.section,
+        updatedAt: txResult.saved.updatedAt,
+      });
     }
 
     const saved = await prisma.businessWorkspaceData.upsert({

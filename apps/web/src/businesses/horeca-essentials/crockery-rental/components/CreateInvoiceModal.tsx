@@ -230,6 +230,20 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     return () => document.removeEventListener('mousedown', handleMouseDown);
   }, []);
 
+  const computeNextInvoiceNumber = (firm: InvoiceFirm, dateRef: string | Date): string => {
+    const maxFirmSeq = invoices
+      .filter((i) => i.firm === firm)
+      .reduce((max, i) => {
+        const m = /(\d+)$/.exec((i.invoice_number || '').trim());
+        const n = m ? parseInt(m[1] || '0', 10) : 0;
+        return Number.isFinite(n) && n > max ? n : max;
+      }, firm === 'someshwar' ? 27 : 376);
+    if (firm === 'someshwar') {
+      return String(maxFirmSeq + 1);
+    }
+    return `${getHomesevaShortFy(dateRef)}/CCG/${String(maxFirmSeq + 1)}`;
+  };
+
   // Apply parsed / uploaded invoice data
   const applyInvoiceData = (data: Partial<Invoice>) => {
     if (data.firm) {
@@ -238,19 +252,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     if (data.invoice_number) {
       setInvoiceNumber(data.invoice_number);
     } else {
-      const firm = data.firm || selectedFirm;
-      const maxFirmSeq = invoices
-        .filter((i) => i.firm === firm)
-        .reduce((max, i) => {
-          const m = /(\d+)$/.exec((i.invoice_number || '').trim());
-          const n = m ? parseInt(m[1] || '0', 10) : 0;
-          return Number.isFinite(n) && n > max ? n : max;
-        }, firm === 'someshwar' ? 27 : 376);
-      if (firm === 'someshwar') {
-        setInvoiceNumber(String(maxFirmSeq + 1));
-      } else {
-        setInvoiceNumber(`${getHomesevaShortFy(data.issued_at || invoiceDate)}/CCG/${String(maxFirmSeq + 1)}`);
-      }
+      setInvoiceNumber(computeNextInvoiceNumber(data.firm || selectedFirm, data.issued_at || invoiceDate));
     }
     if (data.issued_at) setInvoiceDate(data.issued_at.slice(0, 10));
     if (data.delivery_date) setDeliveryDate(data.delivery_date.slice(0, 10));
@@ -379,15 +381,10 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     return () => document.removeEventListener('keydown', handleEsc);
   }, [isSubmittingInvoice, showUploadScanner, onClose]);
 
-  // When firm is selected, initialize invoice numbering pattern
+  // When firm is selected, initialize invoice numbering pattern from max existing sequence (B55)
   const handleSelectFirm = (firm: InvoiceFirm) => {
     setSelectedFirm(firm);
-    const firmCount = invoices.filter((i) => i.firm === firm).length;
-    if (firm === 'someshwar') {
-      setInvoiceNumber(String(firmCount + 28));
-    } else {
-      setInvoiceNumber(`${getHomesevaShortFy(invoiceDate)}/CCG/${String(firmCount + 377)}`);
-    }
+    setInvoiceNumber(computeNextInvoiceNumber(firm, invoiceDate));
     setStep(2);
   };
 

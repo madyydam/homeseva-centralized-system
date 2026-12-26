@@ -45,6 +45,23 @@ export async function GET(req: NextRequest) {
     if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    if (actor.isCaller) {
+      // Telecallers only use /api/gentle-hair-wigs/crm-leads; return empty studio payload with zero DB exposure.
+      return NextResponse.json({
+        success: true,
+        data: {
+          orders: [],
+          measurements: [],
+          appointments: [],
+          inventory: [],
+          invoices: [],
+          assets: [],
+          dailyTasks: [],
+          callLogs: [],
+          financeTransactions: [],
+        },
+      });
+    }
 
     const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
     if (!canonicalBizId) {
@@ -77,7 +94,9 @@ export async function GET(req: NextRequest) {
       prisma.gentleHairWigsAsset.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.gentleHairWigsDailyTask.findMany({ where, orderBy: { createdAt: 'asc' } }),
       prisma.gentleHairWigsCallLog.findMany({ where, orderBy: { createdAt: 'desc' } }),
-      prisma.gentleHairWigsFinanceTransaction.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      actor.canManage
+        ? prisma.gentleHairWigsFinanceTransaction.findMany({ where, orderBy: { createdAt: 'desc' } })
+        : Promise.resolve([]),
     ]);
 
     return NextResponse.json({

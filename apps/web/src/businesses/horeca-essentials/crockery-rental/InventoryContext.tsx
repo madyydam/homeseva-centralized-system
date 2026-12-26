@@ -622,7 +622,33 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }
     setSyncError(null);
 
-    const invoice = buildAndSaveInvoice(serverBooking, 18, 0, targetBooking.discount, 'someshwar', false);
+    const nowDate = new Date();
+    const shortFy = getHomesevaShortFy(nowDate);
+    const localMaxSomeshwar = invoicesRef.current
+      .filter((i) => i.firm === 'someshwar')
+      .reduce((max, i) => {
+        const m = /(\d+)$/.exec((i.invoice_number || '').trim());
+        const n = m ? parseInt(m[1] || '0', 10) : 0;
+        return Number.isFinite(n) && n > max ? n : max;
+      }, 27);
+    const seqRes = await syncToPostgres('next_sequence', {
+      scopeKey: `invoice:someshwar:${shortFy}`,
+      minStart: localMaxSomeshwar + 1,
+    });
+    const atomicInvoiceNumber =
+      seqRes.ok && typeof seqRes.data?.value === 'number' && Number.isFinite(seqRes.data.value)
+        ? String(seqRes.data.value)
+        : undefined;
+
+    const invoice = buildAndSaveInvoice(
+      serverBooking,
+      18,
+      0,
+      targetBooking.discount,
+      'someshwar',
+      false,
+      atomicInvoiceNumber
+    );
     const invRes = await syncToPostgres('upsert_invoice', invoice);
     if (!invRes.ok) {
       const errMsg = invRes.error || 'Booking returned, but failed to persist the return invoice.';
@@ -639,7 +665,8 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     damageWaiverAmount: number = 0,
     discountAmount?: number,
     firm: 'someshwar' | 'homeseva' = 'someshwar',
-    syncImmediately: boolean = true
+    syncImmediately: boolean = true,
+    overrideInvoiceNumber?: string
   ): Invoice => {
 
     const delDate = new Date(booking.delivery_date);
@@ -764,7 +791,11 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         const n = m ? parseInt(m[1] || '0', 10) : 0;
         return Number.isFinite(n) && n > max ? n : max;
       }, firm === 'someshwar' ? 27 : 376);
-    const invNum = firm === 'someshwar' ? `${maxFirmSeq + 1}` : `${shortFy}/CCG/${maxFirmSeq + 1}`;
+    const invNum = overrideInvoiceNumber
+      ? overrideInvoiceNumber
+      : firm === 'someshwar'
+        ? `${maxFirmSeq + 1}`
+        : `${shortFy}/CCG/${maxFirmSeq + 1}`;
     const matchedCust = customersRef.current.find(
       (c) => (booking.customer_id && c.id === booking.customer_id) ||
         c.name.trim().toLowerCase() === (booking.customer_name || '').trim().toLowerCase()
