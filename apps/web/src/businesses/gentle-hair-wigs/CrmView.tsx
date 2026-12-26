@@ -189,7 +189,7 @@ export function CrmView({
   // Leads for the selected Year & Month
   const currentMonthLeads = useMemo(() => {
     return leads.filter((item) => {
-      const createdDate = item.createdAt || '2026-10-15';
+      const createdDate = item.createdAt || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const createdInMonth = createdDate.startsWith(`${selectedYear}-${selectedMonth}`);
       const updatedInMonth = item.updatedAt ? item.updatedAt.startsWith(`${selectedYear}-${selectedMonth}`) : false;
       return createdInMonth || updatedInMonth;

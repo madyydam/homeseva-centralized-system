@@ -51,7 +51,10 @@ export function TeamAttendanceView({
   currentBranch = 'viman-nagar',
   role = 'Studio Manager',
 }: TeamAttendanceViewProps) {
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = useMemo(
+    () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+    []
+  );
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [selectedBranch, setSelectedBranch] = useState<string>('all');
@@ -215,9 +218,8 @@ export function TeamAttendanceView({
             <button
               type="button"
               onClick={() => {
-                const y = new Date();
-                y.setDate(y.getDate() - 1);
-                setSelectedDate(y.toISOString().slice(0, 10));
+                const y = new Date(Date.now() - 86400000);
+                setSelectedDate(y.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
               }}
               className={`px-3 py-1.5 rounded-lg transition ${
                 selectedDate !== todayStr ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'

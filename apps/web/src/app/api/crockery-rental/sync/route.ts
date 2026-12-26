@@ -47,7 +47,7 @@ const ACTION_ALLOWED_ROLES: Record<string, CrockeryCanonicalRole[]> = {
   upsert_customer: ['owner', 'manager', 'accountant'],
   delete_customer: ['owner', 'manager'],
   upsert_customer_rates: ['owner', 'manager'],
-  upsert_booking: ['owner', 'manager', 'accountant', 'godown'],
+  upsert_booking: ['owner', 'manager', 'accountant'],
   dispatch_booking: ['owner', 'manager', 'godown'],
   return_booking: ['owner', 'manager', 'godown'],
   upsert_invoice: ['owner', 'manager', 'accountant'],
@@ -444,15 +444,15 @@ export async function GET(req: NextRequest) {
 function parseFiniteNonNegInt(val: unknown, fallback = 0): number | null {
   if (val === undefined || val === null || val === '') return fallback;
   const num = Number(val);
-  if (!Number.isFinite(num)) return null;
-  return Math.max(0, Math.floor(num));
+  if (!Number.isFinite(num) || num < 0 || !Number.isInteger(num)) return null;
+  return num;
 }
 
 function parseFiniteNonNegNum(val: unknown, fallback = 0): number | null {
   if (val === undefined || val === null || val === '') return fallback;
   const num = Number(val);
-  if (!Number.isFinite(num)) return null;
-  return Math.max(0, num);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
 }
 
 function buildItemUpsertData(item: any, canonicalBizId: string) {
@@ -551,7 +551,7 @@ function buildMovementCreateData(m: any, canonicalBizId: string) {
     return { ok: false as const, error: 'Stock movement requires valid item_id, item_name, type, and non-negative quantity' };
   }
 
-  const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : `mov-${Date.now()}`;
+  const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : `mov-${crypto.randomUUID()}`;
   const createdAt = m.created_at ? new Date(m.created_at) : new Date();
   const safeCreatedAt = isNaN(createdAt.getTime()) ? new Date() : createdAt;
 
@@ -747,26 +747,38 @@ export async function POST(req: NextRequest) {
       // 0. Atomic server-side sequence generator per firm+FY+kind (B55)
       case 'next_sequence': {
         const scopeKey = typeof payload.scopeKey === 'string' ? payload.scopeKey.trim().slice(0, 80) : '';
+        const rawMinStart = payload.minStart === undefined || payload.minStart === null ? 1 : Number(payload.minStart);
+        const minStart = Number.isFinite(rawMinStart) && rawMinStart >= 1 ? Math.floor(rawMinStart) : 1;
         if (!scopeKey) {
           return NextResponse.json({ success: false, error: 'scopeKey is required' }, { status: 400 });
         }
         const rows = await prisma.$queryRaw<Array<{ last_value: number }>>`
           INSERT INTO public.crockery_sequences (business_id, scope_key, last_value, updated_at)
-          VALUES (${canonicalBizId}, ${scopeKey}, 1, NOW())
+          VALUES (${canonicalBizId}, ${scopeKey}, ${minStart}, NOW())
           ON CONFLICT (business_id, scope_key) DO UPDATE SET
-            last_value = public.crockery_sequences.last_value + 1,
+            last_value = GREATEST(public.crockery_sequences.last_value + 1, ${minStart}),
             updated_at = NOW()
           RETURNING last_value;
         `;
-        const nextVal = rows[0]?.last_value ?? 1;
+        const nextVal = rows[0]?.last_value ?? minStart;
         return NextResponse.json({ success: true, value: nextVal });
       }
 
-      // 1. Upsert / Add Item
+      // 1. Upsert / Add Item (enforces stock bucket conservation — B03/B47)
       case 'upsert_item': {
         const built = buildItemUpsertData(payload, canonicalBizId);
         if (!built.ok) {
           return NextResponse.json({ success: false, error: built.error }, { status: 400 });
+        }
+        const bucketSum = built.create.inGodown + built.create.outOnRent + built.create.inCleaning + built.create.writtenOff;
+        if (bucketSum !== built.create.totalQuantity) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Stock conservation failed for "${built.create.name}": buckets sum (${bucketSum}) != total_quantity (${built.create.totalQuantity}).`,
+            },
+            { status: 400 }
+          );
         }
         const saved = await prisma.$transaction(async (tx) => {
           const existing = await tx.crockeryItem.findUnique({ where: { id: built.id }, select: { businessId: true } });
@@ -786,6 +798,20 @@ export async function POST(req: NextRequest) {
         const builtItem = buildItemUpsertData(item, canonicalBizId);
         if (!builtItem.ok) {
           return NextResponse.json({ success: false, error: builtItem.error }, { status: 400 });
+        }
+        const bucketSum =
+          builtItem.create.inGodown +
+          builtItem.create.outOnRent +
+          builtItem.create.inCleaning +
+          builtItem.create.writtenOff;
+        if (bucketSum !== builtItem.create.totalQuantity) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Stock conservation failed for "${builtItem.create.name}": buckets sum (${bucketSum}) != total_quantity (${builtItem.create.totalQuantity}).`,
+            },
+            { status: 400 }
+          );
         }
         const builtMovement = movement ? buildMovementCreateData(movement, canonicalBizId) : null;
         if (builtMovement && !builtMovement.ok) {
@@ -1025,6 +1051,18 @@ export async function POST(req: NextRequest) {
 
         const itemIds = Array.from(cleanMap.keys());
         const rateEntries = Array.from(cleanMap.entries());
+        if (itemIds.length > 0) {
+          const validItems = await prisma.crockeryItem.findMany({
+            where: { id: { in: itemIds }, businessId: bizWhere },
+            select: { id: true },
+          });
+          if (validItems.length !== itemIds.length) {
+            return NextResponse.json(
+              { success: false, error: 'One or more item IDs do not belong to this business.' },
+              { status: 403 }
+            );
+          }
+        }
         const savedRates = await prisma.$transaction(
           async (tx) => {
             if (mode === 'replace') {
@@ -1067,6 +1105,40 @@ export async function POST(req: NextRequest) {
         const savedBooking = await prisma.$transaction(async (tx) => {
           const existing = await tx.crockeryBooking.findUnique({ where: { id: builtBooking.id }, select: { businessId: true } });
           if (!assertOwned(existing, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
+
+          if (builtBooking.data.customerId) {
+            const cust = await tx.crockeryCustomer.findFirst({
+              where: { id: builtBooking.data.customerId, businessId: bizWhere },
+              select: { id: true },
+            });
+            if (!cust) throw new Error('CUSTOMER_NOT_FOUND');
+          }
+
+          const catalogItemIds: string[] = Array.from(
+            new Set<string>(
+              builtBooking.items
+                .filter((bi: any) => !bi.is_custom && bi.item_id && !String(bi.item_id).startsWith('custom-'))
+                .map((bi: any) => String(bi.item_id))
+            )
+          );
+          if (catalogItemIds.length > 0) {
+            const ownedItems = await tx.crockeryItem.findMany({
+              where: { id: { in: catalogItemIds }, businessId: bizWhere },
+              select: { id: true },
+            });
+            if (ownedItems.length !== catalogItemIds.length) throw new Error('FORBIDDEN_TENANT');
+          }
+
+          const biIds = builtBooking.items
+            .map((bi: any) => (typeof bi.id === 'string' && bi.id.trim() ? bi.id.trim() : null))
+            .filter((x: string | null): x is string => Boolean(x));
+          if (biIds.length > 0) {
+            const exBi = await tx.crockeryBookingItem.findMany({
+              where: { id: { in: biIds } },
+              select: { businessId: true },
+            });
+            if (exBi.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+          }
 
           const b = await tx.crockeryBooking.upsert({
             where: { id: builtBooking.id },
@@ -1134,11 +1206,20 @@ export async function POST(req: NextRequest) {
             throw new Error(`INVALID_STATUS:Cannot dispatch booking in status "${booking.status}".`);
           }
 
+          const seenLineIds = new Set<string>();
           for (const line of lines) {
-            const qty = Math.floor(Number(line.dispatchQty));
-            if (!Number.isFinite(qty) || qty < 0) throw new Error('INVALID_QTY:Dispatch quantity must be a non-negative integer.');
-            const bi = booking.items.find((x) => x.id === line.bookingItemId);
-            if (!bi) throw new Error(`LINE_NOT_FOUND:${line.bookingItemId}`);
+            const lineId = typeof line?.bookingItemId === 'string' ? line.bookingItemId.trim() : '';
+            if (!lineId || seenLineIds.has(lineId)) {
+              throw new Error('INVALID_QTY:Duplicate or missing bookingItemId in dispatch payload.');
+            }
+            seenLineIds.add(lineId);
+            const rawQty = Number(line.dispatchQty);
+            if (!Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty < 0) {
+              throw new Error('INVALID_QTY:Dispatch quantity must be a non-negative integer.');
+            }
+            const qty = rawQty;
+            const bi = booking.items.find((x) => x.id === lineId);
+            if (!bi) throw new Error(`LINE_NOT_FOUND:${lineId}`);
 
             if (bi.itemId && qty > 0) {
               const dec = await tx.crockeryItem.updateMany({
@@ -1194,12 +1275,15 @@ export async function POST(req: NextRequest) {
         const bookingId = typeof payload.bookingId === 'string' ? payload.bookingId.trim() : '';
         const lines: Array<{ bookingItemId: string; good: number; broken: number; missing: number; damageGrade?: string | null }> = Array.isArray(payload.lines) ? payload.lines : [];
         const actualReturnDate = typeof payload.actualReturnDate === 'string' ? payload.actualReturnDate.trim() : '';
-        const damageCharge = parseFiniteNonNegNum(payload.damageCharge, 0) ?? 0;
-        const lateFee = parseFiniteNonNegNum(payload.lateFee, 0) ?? 0;
+        const damageCharge = parseFiniteNonNegNum(payload.damageCharge, 0);
+        const lateFee = parseFiniteNonNegNum(payload.lateFee, 0);
         const signatureReturn = typeof payload.signatureReturn === 'string' ? payload.signatureReturn : null;
         const returnNotes = typeof payload.notes === 'string' ? payload.notes : null;
         if (!bookingId || lines.length === 0) {
           return NextResponse.json({ success: false, error: 'bookingId and lines are required.' }, { status: 400 });
+        }
+        if (damageCharge === null || lateFee === null) {
+          return NextResponse.json({ success: false, error: 'damageCharge and lateFee must be valid non-negative numbers.' }, { status: 400 });
         }
 
         const result = await prisma.$transaction(async (tx) => {
@@ -1212,17 +1296,33 @@ export async function POST(req: NextRequest) {
             throw new Error(`INVALID_STATUS:Cannot return booking in status "${booking.status}".`);
           }
 
+          const seenLineIds = new Set<string>();
           for (const line of lines) {
-            const good = Math.max(0, Math.floor(Number(line.good) || 0));
-            const broken = Math.max(0, Math.floor(Number(line.broken) || 0));
-            const missing = Math.max(0, Math.floor(Number(line.missing) || 0));
+            const lineId = typeof line?.bookingItemId === 'string' ? line.bookingItemId.trim() : '';
+            if (!lineId || seenLineIds.has(lineId)) {
+              throw new Error('INVALID_QTY:Duplicate or missing bookingItemId in return payload.');
+            }
+            seenLineIds.add(lineId);
+            const rawGood = Number(line.good);
+            const rawBroken = Number(line.broken);
+            const rawMissing = Number(line.missing);
+            if (
+              !Number.isFinite(rawGood) || !Number.isInteger(rawGood) || rawGood < 0 ||
+              !Number.isFinite(rawBroken) || !Number.isInteger(rawBroken) || rawBroken < 0 ||
+              !Number.isFinite(rawMissing) || !Number.isInteger(rawMissing) || rawMissing < 0
+            ) {
+              throw new Error('INVALID_QTY:Return counts (good, broken, missing) must be non-negative integers.');
+            }
+            const good = rawGood;
+            const broken = rawBroken;
+            const missing = rawMissing;
             const totalBack = good + broken + missing;
-            const bi = booking.items.find((x) => x.id === line.bookingItemId);
-            if (!bi) throw new Error(`LINE_NOT_FOUND:${line.bookingItemId}`);
+            const bi = booking.items.find((x) => x.id === lineId);
+            if (!bi) throw new Error(`LINE_NOT_FOUND:${lineId}`);
 
             const maxExpected = bi.dispatchedQuantity;
-            if (totalBack > maxExpected) {
-              throw new Error(`RETURN_EXCEEDS_DISPATCH:${bi.itemName}`);
+            if (totalBack !== maxExpected) {
+              throw new Error(`RETURN_EXCEEDS_DISPATCH:Return total (${totalBack}) for "${bi.itemName}" must equal dispatched quantity (${maxExpected}).`);
             }
 
             if (bi.itemId && totalBack > 0) {
@@ -1353,13 +1453,33 @@ export async function POST(req: NextRequest) {
               : null;
           const resolvedBookingId = validBooking ? validBooking.id : null;
 
+          const resolvedCustomerId = typeof inv.customer_id === 'string' && inv.customer_id.trim() ? inv.customer_id.trim() : null;
+          if (resolvedCustomerId) {
+            const cust = await tx.crockeryCustomer.findFirst({
+              where: { id: resolvedCustomerId, businessId: bizWhere },
+              select: { id: true },
+            });
+            if (!cust) throw new Error('CUSTOMER_NOT_FOUND');
+          }
+
+          const lineIds = Array.isArray(inv.lines)
+            ? inv.lines.map((l) => (typeof l.id === 'string' && l.id.trim() ? l.id.trim() : null)).filter((x): x is string => Boolean(x))
+            : [];
+          if (lineIds.length > 0) {
+            const exLines = await tx.crockeryInvoiceLine.findMany({
+              where: { id: { in: lineIds } },
+              select: { businessId: true },
+            });
+            if (exLines.some((e) => !assertOwned(e, canonicalBizId))) throw new Error('FORBIDDEN_TENANT');
+          }
+
           const invData = {
             firm: inv.firm || 'someshwar',
             invoiceNumber: cleanInvNumber,
             financialYear: cleanFinancialYear,
             bookingId: resolvedBookingId,
             bookingNumber: inv.booking_number || 'DIRECT',
-            customerId: typeof inv.customer_id === 'string' && inv.customer_id.trim() ? inv.customer_id.trim() : null,
+            customerId: resolvedCustomerId,
             customerName: cleanCustomerName,
             customerPhone: inv.customer_phone || '',
             customerAddress: inv.customer_address || '',
@@ -1461,21 +1581,27 @@ export async function POST(req: NextRequest) {
           const existingPay = await tx.crockeryPayment.findUnique({ where: { id: paymentId }, select: { businessId: true } });
           if (!assertOwned(existingPay, canonicalBizId)) throw new Error('FORBIDDEN_TENANT');
 
-          const validBooking =
-            p.booking_id && !p.booking_id.startsWith('direct-')
-              ? await tx.crockeryBooking.findFirst({
-                  where: { id: p.booking_id, businessId: bizWhere },
-                  select: { id: true },
-                })
-              : null;
+          const hasExplicitBooking = Boolean(p.booking_id && !p.booking_id.startsWith('direct-'));
+          const validBooking = hasExplicitBooking
+            ? await tx.crockeryBooking.findFirst({
+                where: { id: p.booking_id, businessId: bizWhere },
+                select: { id: true },
+              })
+            : null;
+          if (hasExplicitBooking && !validBooking) {
+            throw new Error('BOOKING_NOT_FOUND');
+          }
 
-          const validInvoice =
-            p.invoice_id && typeof p.invoice_id === 'string' && p.invoice_id.trim()
-              ? await tx.crockeryInvoice.findFirst({
-                  where: { id: p.invoice_id.trim(), businessId: bizWhere },
-                  select: { id: true },
-                })
-              : null;
+          const hasExplicitInvoice = Boolean(p.invoice_id && typeof p.invoice_id === 'string' && p.invoice_id.trim());
+          const validInvoice = hasExplicitInvoice
+            ? await tx.crockeryInvoice.findFirst({
+                where: { id: p.invoice_id!.trim(), businessId: bizWhere },
+                select: { id: true },
+              })
+            : null;
+          if (hasExplicitInvoice && !validInvoice) {
+            throw new Error('INVOICE_NOT_FOUND');
+          }
 
           const paymentData = {
             businessId: canonicalBizId,
@@ -1524,10 +1650,16 @@ export async function POST(req: NextRequest) {
       // 7. Update Business Profile (owner only via matrix — B03, preserves 0 with ?? — B54)
       case 'update_profile': {
         const prof: BusinessProfile = payload;
-        const prepDays = parseFiniteNonNegInt(prof.default_prep_days, 0) ?? 0;
-        const returnBufDays = parseFiniteNonNegInt(prof.return_buffer_days, 1) ?? 1;
-        const lateMult = parseFiniteNonNegNum(prof.late_fee_multiplier, 1.0) ?? 1.0;
-        const minAdvPct = parseFiniteNonNegNum(prof.min_advance_percent, 25) ?? 25;
+        const prepDays = parseFiniteNonNegInt(prof.default_prep_days, 0);
+        const returnBufDays = parseFiniteNonNegInt(prof.return_buffer_days, 1);
+        const lateMult = parseFiniteNonNegNum(prof.late_fee_multiplier, 1.0);
+        const minAdvPct = parseFiniteNonNegNum(prof.min_advance_percent, 25);
+        if (prepDays === null || returnBufDays === null || lateMult === null || minAdvPct === null || minAdvPct > 100) {
+          return NextResponse.json(
+            { success: false, error: 'Profile numeric settings must be valid non-negative numbers (min_advance_percent <= 100).' },
+            { status: 400 }
+          );
+        }
 
         const saved = await prisma.crockeryBusinessProfile.upsert({
           where: { businessId: canonicalBizId },
@@ -1585,6 +1717,16 @@ export async function POST(req: NextRequest) {
             if (!built.ok) {
               return NextResponse.json({ success: false, error: built.error }, { status: 400 });
             }
+            const bucketSum = built.create.inGodown + built.create.outOnRent + built.create.inCleaning + built.create.writtenOff;
+            if (bucketSum !== built.create.totalQuantity) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: `Stock conservation failed for "${built.create.name}": buckets sum (${bucketSum}) != total_quantity (${built.create.totalQuantity}).`,
+                },
+                { status: 400 }
+              );
+            }
             builtItems.push(built);
           }
         }
@@ -1630,6 +1772,12 @@ export async function POST(req: NextRequest) {
       }
       if (err.message === 'BOOKING_NOT_FOUND') {
         return NextResponse.json({ success: false, error: 'Booking not found.' }, { status: 404 });
+      }
+      if (err.message === 'INVOICE_NOT_FOUND') {
+        return NextResponse.json({ success: false, error: 'Invoice not found for this business.' }, { status: 404 });
+      }
+      if (err.message === 'CUSTOMER_NOT_FOUND') {
+        return NextResponse.json({ success: false, error: 'Customer not found for this business.' }, { status: 404 });
       }
       if (err.message.startsWith('INVALID_STATUS:') || err.message.startsWith('INVALID_QTY:') || err.message.startsWith('LINE_NOT_FOUND:') || err.message.startsWith('RETURN_EXCEEDS_DISPATCH:')) {
         return NextResponse.json({ success: false, error: err.message.split(':').slice(1).join(':') }, { status: 400 });

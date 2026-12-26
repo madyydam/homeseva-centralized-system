@@ -81,13 +81,15 @@ export default function EcolabDistributionDashboard({
   const handleCreateAccount = (e: React.FormEvent) => {
     e.preventDefault();
     if (!accName.trim()) return;
+    const makeId = (prefix: string) =>
+      `${prefix}-${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().slice(0, 8).toUpperCase() : Date.now().toString(36).toUpperCase()}`;
     const newAcc: InstitutionalAccountItem = {
-      id: `ACC-${String(data.accounts.length + 1).padStart(3, '0')}`,
+      id: makeId('ACC'),
       accountName: accName.trim(),
       segment: accSegment,
       contactPerson: accContact.trim() || 'Facility Manager',
-      phone: '+91 98900 11223',
-      monthlySupplyValue: Number(accMonthly) || 0,
+      phone: '',
+      monthlySupplyValue: Math.max(0, Number(accMonthly) || 0),
       dispenserInstalled: accDispenser,
       contractStatus: 'Active Contract',
     };
@@ -100,14 +102,18 @@ export default function EcolabDistributionDashboard({
   const handleCreateChemical = (e: React.FormEvent) => {
     e.preventDefault();
     if (!chemName.trim()) return;
+    const codeSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newChem: ChemicalProductItem = {
-      id: `CHM-${String(data.chemicals.length + 1).padStart(3, '0')}`,
-      productCode: chemCode || `ECO-${Date.now().toString().slice(-4)}`,
+      id: `CHM-${codeSuffix}`,
+      productCode: chemCode || `ECO-${codeSuffix.slice(0, 4)}`,
       name: chemName.trim(),
       category: chemCat,
-      stockBarrels: Number(chemBarrels) || 0,
+      stockBarrels: Math.max(0, Number(chemBarrels) || 0),
       reorderLevel: 5,
-      ratePerDrum: Number(chemRate) || 0,
+      ratePerDrum: Math.max(0, Number(chemRate) || 0),
       msdsCompliance: true,
     };
     ecolabDistributionDb.addChemical(newChem);
@@ -119,13 +125,17 @@ export default function EcolabDistributionDashboard({
   const handleCreateDispatch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!dispClient.trim()) return;
+    const dispSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newDisp: DispatchOrderItem = {
-      id: `DSP-${String(data.dispatches.length + 1).padStart(3, '0')}`,
-      dispatchId: `ECO/DSP/2026/${String(data.dispatches.length + 101)}`,
+      id: `DSP-${dispSuffix}`,
+      dispatchId: `ECO/DSP/${new Date().getFullYear()}/${dispSuffix.slice(0, 5)}`,
       clientName: dispClient.trim(),
       chemicalSummary: dispSummary.trim(),
-      barrelsCount: Number(dispBarrels) || 0,
-      totalInvoice: Number(dispTotal) || 0,
+      barrelsCount: Math.max(0, Number(dispBarrels) || 0),
+      totalInvoice: Math.max(0, Number(dispTotal) || 0),
       paymentTerms: 'Net 30 Days',
       dispatchDate: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
     };

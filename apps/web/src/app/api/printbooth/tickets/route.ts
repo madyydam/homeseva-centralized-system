@@ -21,7 +21,9 @@ async function getActor(): Promise<{ authorized: boolean; canManage: boolean }> 
     const canManage =
       roleLower.includes('own') ||
       roleLower.includes('manag') ||
-      roleLower.includes('exec') ||
+      roleLower.includes('chief exec') ||
+      roleLower.includes('executive director') ||
+      roleLower === 'executive' ||
       roleLower.includes('admin');
     return { authorized: true, canManage };
   }
@@ -114,7 +116,10 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ success: true, ticket: formatTicket(ticket) });
-  } catch (err: unknown) {
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'Ticket number already exists.' }, { status: 409 });
+    }
     return serverErrorResponse(err, 'POST /api/printbooth/tickets', 'Failed to create ticket.');
   }
 }

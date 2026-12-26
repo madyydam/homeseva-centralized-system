@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (!business || !business.isActive) {
-      return NextResponse.json({ success: false, matched: false, error: 'Invalid credentials.' }, { status: 401 });
+      return NextResponse.json({ success: false, matched: false, error: 'Credential does not match.' }, { status: 401 });
     }
 
     const targetMember = await prisma.roleMember.findFirst({
@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: false,
         matched: false,
-        error: 'Invalid credentials.',
+        error: 'Credential does not match.',
       }, { status: 401 });
     }
 
@@ -153,10 +153,10 @@ export async function POST(req: NextRequest) {
         : '';
 
       return NextResponse.json({
-        success: true,
+        success: false,
         matched: false,
         error: `Credential does not match.${warningMsg}`,
-      });
+      }, { status: 401 });
     }
 
     // Never reset lockout on single-factor verify-field checks.

@@ -68,9 +68,13 @@ export default function FirstMoverAdvantageDashboard({
   const handleCreateTenant = (e: React.FormEvent) => {
     e.preventDefault();
     if (!appName.trim()) return;
+    const tntSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newTenant: SaasTenantItem = {
-      id: `TNT-${String(data.tenants.length + 1).padStart(3, '0')}`,
-      tenantCode: `FMA-APP-${String(data.tenants.length + 101)}`,
+      id: `TNT-${tntSuffix}`,
+      tenantCode: `FMA-APP-${tntSuffix.slice(0, 5)}`,
       appName: appName.trim(),
       developerOrg: devOrg.trim() || 'Core Labs Ltd',
       tier,

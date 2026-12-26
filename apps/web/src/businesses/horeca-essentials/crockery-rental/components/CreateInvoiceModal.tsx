@@ -239,11 +239,17 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       setInvoiceNumber(data.invoice_number);
     } else {
       const firm = data.firm || selectedFirm;
-      const firmCount = invoices.filter((i) => i.firm === firm).length;
+      const maxFirmSeq = invoices
+        .filter((i) => i.firm === firm)
+        .reduce((max, i) => {
+          const m = /(\d+)$/.exec((i.invoice_number || '').trim());
+          const n = m ? parseInt(m[1] || '0', 10) : 0;
+          return Number.isFinite(n) && n > max ? n : max;
+        }, firm === 'someshwar' ? 27 : 376);
       if (firm === 'someshwar') {
-        setInvoiceNumber(String(firmCount + 28));
+        setInvoiceNumber(String(maxFirmSeq + 1));
       } else {
-        setInvoiceNumber(`${getHomesevaShortFy(data.issued_at || invoiceDate)}/CCG/${String(firmCount + 377)}`);
+        setInvoiceNumber(`${getHomesevaShortFy(data.issued_at || invoiceDate)}/CCG/${String(maxFirmSeq + 1)}`);
       }
     }
     if (data.issued_at) setInvoiceDate(data.issued_at.slice(0, 10));

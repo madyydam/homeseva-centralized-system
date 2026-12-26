@@ -191,7 +191,9 @@ export function ManagerDashboard({
     userRoleLower.includes('own') ||
     userRoleLower.includes('partner') ||
     userRoleLower.includes('manag') ||
-    userRoleLower.includes('exec');
+    userRoleLower.includes('chief exec') ||
+    userRoleLower.includes('executive director') ||
+    userRoleLower === 'executive';
 
   // Navigation tab state - if Cold Caller, strictly locked to 'crm'
   const [activeTab, setActiveTab] = useState<

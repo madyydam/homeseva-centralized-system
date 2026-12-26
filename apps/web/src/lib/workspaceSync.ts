@@ -209,6 +209,24 @@ export class WorkspaceSyncClient<T extends Record<string, any>> {
         if (!this.pendingPush) {
           this.isDirty = false;
         }
+      } else if (res.status === 409) {
+        // Optimistic concurrency conflict: clear stale dirty state and pull latest server snapshot
+        // so syncFromRemote() does not stay permanently deadlocked (B74/B75).
+        this.retryAttempt = 0;
+        if (!this.pendingPush) {
+          this.isDirty = false;
+        }
+        const json = await res.json().catch(() => null);
+        if (json && typeof json.serverUpdatedAt === 'string') {
+          this.lastUpdatedAt = json.serverUpdatedAt;
+        }
+        if (!this.isDestroyed && !this.pendingPush) {
+          queueMicrotask(() => {
+            if (!this.isDestroyed && !this.isDirty) {
+              void this.syncFromRemote();
+            }
+          });
+        }
       } else {
         // Retry only on transient server/rate-limit/timeout statuses, never on 400/401/403/404
         const isTransient = res.status >= 500 || res.status === 408 || res.status === 429;

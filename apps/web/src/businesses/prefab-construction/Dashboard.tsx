@@ -101,15 +101,19 @@ export default function PrefabConstructionDashboard({
   const handleCreateSite = (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteName.trim()) return;
+    const siteSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newSite: ProjectSiteItem = {
-      id: `SITE-${String(data.sites.length + 1).padStart(3, '0')}`,
+      id: `SITE-${siteSuffix}`,
       name: siteName.trim(),
       client: siteClient.trim() || 'Direct Client',
       location: siteLocation,
-      budget: Number(siteBudget) || 0,
+      budget: Math.max(0, Number(siteBudget) || 0),
       stage: 'Foundation & Earthwork',
       startDate: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-      targetHandover: siteTarget || 'Dec 2026',
+      targetHandover: siteTarget.trim() || 'TBD',
     };
     prefabConstructionDb.addSite(newSite);
     refreshData();
@@ -121,14 +125,18 @@ export default function PrefabConstructionDashboard({
   const handleCreateBOQ = (e: React.FormEvent) => {
     e.preventDefault();
     if (!boqName.trim()) return;
+    const boqSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newBOQ: BOQItem = {
-      id: `BOQ-${String(data.boqList.length + 1).padStart(3, '0')}`,
+      id: `BOQ-${boqSuffix}`,
       materialName: boqName.trim(),
       category: boqCategory,
-      quantityRequired: Number(boqQtyReq) || 0,
+      quantityRequired: Math.max(0, Number(boqQtyReq) || 0),
       quantityReceived: 0,
       unit: boqUnit,
-      estimatedRate: Number(boqRate) || 0,
+      estimatedRate: Math.max(0, Number(boqRate) || 0),
     };
     prefabConstructionDb.addBOQItem(newBOQ);
     refreshData();
@@ -139,12 +147,17 @@ export default function PrefabConstructionDashboard({
   const handleCreateLabor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!laborName.trim()) return;
+    const parsedWage = Number(laborWage);
+    const labSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newWorker: LaborRosterItem = {
-      id: `LAB-${String(data.laborRoster.length + 1).padStart(3, '0')}`,
+      id: `LAB-${labSuffix}`,
       workerName: laborName.trim(),
       trade: laborTrade,
       site: branchInfo.shortName,
-      dailyWage: Number(laborWage) || 800,
+      dailyWage: Number.isFinite(parsedWage) && parsedWage >= 0 ? parsedWage : 0,
       attendanceStatus: 'Present',
       shiftDate: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
     };
@@ -156,11 +169,15 @@ export default function PrefabConstructionDashboard({
 
   const handleCreateBill = (e: React.FormEvent) => {
     e.preventDefault();
-    const base = Number(billAmount) || 0;
+    const base = Math.max(0, Number(billAmount) || 0);
     const gst = Math.round(base * 0.18);
+    const billSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newBill: MilestoneBillItem = {
-      id: `RA-${String(data.milestoneBills.length + 1).padStart(3, '0')}`,
-      billNumber: `RA/PREFAB/2026/${String(data.milestoneBills.length + 101)}`,
+      id: `RA-${billSuffix}`,
+      billNumber: `RA/PREFAB/${new Date().getFullYear()}/${billSuffix.slice(0, 5)}`,
       siteName: billSite || (data.sites[0]?.name ?? branchInfo.name),
       clientName: billClient || 'Client Rep',
       milestoneTitle: billMilestone,

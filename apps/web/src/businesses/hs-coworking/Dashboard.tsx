@@ -95,11 +95,15 @@ export default function HsCoworkingDashboard({
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
     if (!roomBy.trim()) return;
+    const roomSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newBooking: MeetingRoomBookingItem = {
-      id: `ROOM-${String(data.roomBookings.length + 1).padStart(3, '0')}`,
+      id: `ROOM-${roomSuffix}`,
       roomName: roomTitle,
       bookedBy: roomBy.trim(),
-      date: new Date().toISOString().split('T')[0] || '',
+      date: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
       timeSlot: roomTime,
       creditsUsed: 2,
       status: 'Confirmed',
@@ -113,8 +117,12 @@ export default function HsCoworkingDashboard({
   const handleCreatePass = (e: React.FormEvent) => {
     e.preventDefault();
     if (!passVisitor.trim()) return;
+    const passSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newPass: DayPassItem = {
-      id: `PASS-${String(data.dayPasses.length + 1).padStart(3, '0')}`,
+      id: `PASS-${passSuffix}`,
       visitorName: passVisitor.trim(),
       phone: passPhone.trim(),
       deskAssigned: passDesk,

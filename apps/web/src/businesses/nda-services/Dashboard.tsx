@@ -89,8 +89,12 @@ export default function NdaServicesDashboard({
   const handleCreateSite = (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteName.trim()) return;
+    const cliSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newSite: ClientFacilitySiteItem = {
-      id: `CLI-${String(data.clientSites.length + 1).padStart(3, '0')}`,
+      id: `CLI-${cliSuffix}`,
       clientName: siteName.trim(),
       facilityType: siteType,
       guardsDeployedCount: Number(siteGuards) || 4,

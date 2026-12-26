@@ -254,7 +254,13 @@ function addDaysYmd(ymd: string, delta: number): string {
  */
 export function isOwnerOrExecutiveRole(roleId?: string | null): boolean {
   const r = (roleId || '').trim().toLowerCase();
-  return r.includes('own') || r.includes('exec') || r.includes('partner');
+  return (
+    r.includes('own') ||
+    r.includes('chief exec') ||
+    r.includes('executive director') ||
+    r === 'executive' ||
+    r.includes('partner')
+  );
 }
 
 export function buildAttendanceHistoryLogs(

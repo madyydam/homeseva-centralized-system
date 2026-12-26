@@ -8,9 +8,10 @@ export const dynamic = 'force-dynamic';
 async function getGentleActor(): Promise<{
   authorized: boolean;
   canManage: boolean;
+  isCaller: boolean;
 }> {
   const saSession = await getCurrentSuperAdminSession();
-  if (saSession?.isSuperAdmin) return { authorized: true, canManage: true };
+  if (saSession?.isSuperAdmin) return { authorized: true, canManage: true, isCaller: false };
 
   const staffSession = await getCurrentStaffSession();
   if (
@@ -23,10 +24,11 @@ async function getGentleActor(): Promise<{
       roleLower.includes('manag') ||
       roleLower.includes('partner') ||
       roleLower.includes('admin');
-    return { authorized: true, canManage };
+    const isCaller = roleLower.includes('cold') || roleLower.includes('telecaller');
+    return { authorized: true, canManage, isCaller };
   }
 
-  return { authorized: false, canManage: false };
+  return { authorized: false, canManage: false, isCaller: false };
 }
 
 async function assertTenantOwnership(
@@ -205,7 +207,12 @@ export async function POST(req: NextRequest) {
     if (!actor.authorized) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
-
+    if (actor.isCaller) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Telecallers cannot modify studio operational records.' },
+        { status: 403 }
+      );
+    }
     const canonicalBizId = await resolveBusinessId('gentle-hair-wigs');
     if (!canonicalBizId) {
       return NextResponse.json({ success: false, error: 'Business not found' }, { status: 404 });
@@ -446,8 +453,17 @@ export async function POST(req: NextRequest) {
         }
 
         case 'invoice': {
-          const subtotal = Math.max(0, Number(record.subtotal) || 0);
-          const gstAmount = Math.max(0, Number(record.gstAmount) || 0);
+          if (recordId) {
+            const existing = await prisma.gentleHairWigsInvoice.findUnique({ where: { id: recordId }, select: { businessId: true } });
+            if (!(await assertTenantOwnership(existing, allowedBizIds))) {
+              return NextResponse.json({ success: false, error: 'Forbidden: Cross-tenant record.' }, { status: 403 });
+            }
+          }
+          const subtotal = Number(record.subtotal ?? 0);
+          const gstAmount = Number(record.gstAmount ?? 0);
+          if (!Number.isFinite(subtotal) || subtotal < 0 || !Number.isFinite(gstAmount) || gstAmount < 0) {
+            return NextResponse.json({ success: false, error: 'Invoice subtotal and gstAmount must be non-negative numbers.' }, { status: 400 });
+          }
           const totalAmount = Math.round((subtotal + gstAmount) * 100) / 100;
           const res = await prisma.gentleHairWigsInvoice.create({
             data: {
@@ -458,9 +474,9 @@ export async function POST(req: NextRequest) {
               clientName: record.clientName?.trim() || "Don't know",
               phone: record.phone || '',
               itemsSummary: record.itemsSummary || '',
-              subtotal,
-              gstAmount,
-              totalAmount: record.totalAmount != null ? Math.max(0, Number(record.totalAmount) || 0) : totalAmount,
+              subtotal: Math.round(subtotal * 100) / 100,
+              gstAmount: Math.round(gstAmount * 100) / 100,
+              totalAmount,
               paymentMode: record.paymentMode || 'UPI / QR Pay',
               paymentStatus: record.paymentStatus || 'Paid',
               invoiceDate: record.invoiceDate || '',
@@ -559,6 +575,12 @@ export async function POST(req: NextRequest) {
         }
 
         case 'callLog': {
+          if (recordId) {
+            const existing = await prisma.gentleHairWigsCallLog.findUnique({ where: { id: recordId }, select: { businessId: true } });
+            if (!(await assertTenantOwnership(existing, allowedBizIds))) {
+              return NextResponse.json({ success: false, error: 'Forbidden: Cross-tenant record.' }, { status: 403 });
+            }
+          }
           const res = await prisma.gentleHairWigsCallLog.create({
             data: {
               ...(recordId ? { id: recordId } : {}),
@@ -582,6 +604,12 @@ export async function POST(req: NextRequest) {
               { success: false, error: 'Forbidden: Only Owner or Manager can record finance transactions.' },
               { status: 403 }
             );
+          }
+          if (recordId) {
+            const existing = await prisma.gentleHairWigsFinanceTransaction.findUnique({ where: { id: recordId }, select: { businessId: true } });
+            if (!(await assertTenantOwnership(existing, allowedBizIds))) {
+              return NextResponse.json({ success: false, error: 'Forbidden: Cross-tenant record.' }, { status: 403 });
+            }
           }
           const amount = Number(record.amount);
           if (!Number.isFinite(amount) || amount < 0) {
@@ -616,7 +644,10 @@ export async function POST(req: NextRequest) {
       count: results.length,
       data: results,
     });
-  } catch (error: unknown) {
+  } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'Duplicate record ID or number.' }, { status: 409 });
+    }
     return serverErrorResponse(error, 'POST /api/gentle-hair-wigs/sync', 'Failed to save studio record.');
   }
 }

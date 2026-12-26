@@ -379,7 +379,18 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'order', studioSlug: branch, item: order }),
-      }).catch((err) => console.warn('Deferred order sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Order sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].orders = this.inMemoryCache[branch].orders.filter((o) => o.id !== order.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -394,6 +405,7 @@ export class GentleHairWigsDatabase {
     ];
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevOrders = [...data.orders];
 
     let targetStage: OrderItem['stage'] | null = null;
     data.orders = data.orders.map((o) => {
@@ -415,7 +427,18 @@ export class GentleHairWigsDatabase {
           studioSlug: branch,
           item: { id: orderId, stage: targetStage },
         }),
-      }).catch((err) => console.warn('Deferred order stage update:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Order stage update failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].orders = prevOrders;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -432,7 +455,18 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'measurement', studioSlug: branch, item: measurement }),
-      }).catch((err) => console.warn('Deferred measurement sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Measurement sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].measurements = this.inMemoryCache[branch].measurements.filter((m) => m.id !== measurement.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -449,13 +483,25 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'appointment', studioSlug: branch, item: appointment }),
-      }).catch((err) => console.warn('Deferred appointment sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Appointment sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].appointments = this.inMemoryCache[branch].appointments.filter((a) => a.id !== appointment.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
   updateAppointmentStatus(branch: string, apptId: string, status: AppointmentItem['status']) {
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevAppointments = [...data.appointments];
     data.appointments = data.appointments.map((a) => (a.id === apptId ? { ...a, status } : a));
     this.persist(branch);
     this.notifySubscribers();
@@ -469,7 +515,18 @@ export class GentleHairWigsDatabase {
           studioSlug: branch,
           item: { id: apptId, status },
         }),
-      }).catch((err) => console.warn('Deferred appointment status sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Appointment status sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].appointments = prevAppointments;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -485,13 +542,25 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'inventory', studioSlug: branch, item }),
-      }).catch((err) => console.warn('Deferred inventory sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Inventory sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].inventory = this.inMemoryCache[branch].inventory.filter((i) => i.id !== item.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
   adjustInventory(branch: string, itemId: string, delta: number) {
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevInventory = [...data.inventory];
     let newQty = 0;
     data.inventory = data.inventory.map((i) => {
       if (i.id !== itemId) return i;
@@ -510,7 +579,18 @@ export class GentleHairWigsDatabase {
           studioSlug: branch,
           item: { id: itemId, stockQuantity: newQty },
         }),
-      }).catch((err) => console.warn('Deferred inventory adjustment sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Inventory adjustment sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].inventory = prevInventory;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -527,7 +607,18 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'invoice', studioSlug: branch, item: invoice }),
-      }).catch((err) => console.warn('Deferred invoice sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Invoice sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].invoices = this.inMemoryCache[branch].invoices.filter((inv) => inv.id !== invoice.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -543,13 +634,25 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'asset', studioSlug: branch, item: asset }),
-      }).catch((err) => console.warn('Deferred asset sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Asset sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].assets = this.inMemoryCache[branch].assets.filter((a) => a.id !== asset.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
   updateAssetCondition(branch: string, assetId: string, condition: AssetRegisterItem['condition']) {
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevAssets = [...data.assets];
     data.assets = data.assets.map((a) => (a.id === assetId ? { ...a, condition } : a));
     this.persist(branch);
     this.notifySubscribers();
@@ -563,7 +666,18 @@ export class GentleHairWigsDatabase {
           studioSlug: branch,
           item: { id: assetId, condition },
         }),
-      }).catch((err) => console.warn('Deferred asset condition sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Asset condition sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].assets = prevAssets;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -571,6 +685,7 @@ export class GentleHairWigsDatabase {
   toggleDailyTask(branch: string, taskId: string) {
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevTasks = [...data.dailyTasks];
     const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     let updatedTask: DailyTaskItem | null = null;
     data.dailyTasks = data.dailyTasks.map((t) => {
@@ -596,7 +711,18 @@ export class GentleHairWigsDatabase {
           studioSlug: branch,
           item: { ...taskToSync, completedAt: taskToSync.completedAt ?? null },
         }),
-      }).catch((err) => console.warn('Deferred task toggle sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Task toggle sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].dailyTasks = prevTasks;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -611,7 +737,18 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'dailyTask', studioSlug: branch, item: task }),
-      }).catch((err) => console.warn('Deferred daily task sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Daily task sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].dailyTasks = this.inMemoryCache[branch].dailyTasks.filter((t) => t.id !== task.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -628,7 +765,18 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'callLog', studioSlug: branch, item: callLog }),
-      }).catch((err) => console.warn('Deferred call log sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Call log sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].callLogs = this.inMemoryCache[branch].callLogs.filter((c) => c.id !== callLog.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -644,13 +792,25 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entity: 'financeTransaction', studioSlug: branch, item: transaction }),
-      }).catch((err) => console.warn('Deferred finance transaction sync:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Finance transaction sync failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].financeTransactions = this.inMemoryCache[branch].financeTransactions.filter((tx) => tx.id !== transaction.id);
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
   deleteFinanceTransaction(branch: string, txId: string) {
     const data = this.inMemoryCache[branch];
     if (!data) return;
+    const prevTxs = [...data.financeTransactions];
     data.financeTransactions = data.financeTransactions.filter((tx) => tx.id !== txId);
     this.persist(branch);
     this.notifySubscribers();
@@ -658,7 +818,18 @@ export class GentleHairWigsDatabase {
     if (typeof window !== 'undefined') {
       fetch(`/api/gentle-hair-wigs/sync?entity=financeTransaction&id=${encodeURIComponent(txId)}`, {
         method: 'DELETE',
-      }).catch((err) => console.warn('Deferred finance transaction delete:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Finance transaction delete failed, rolling back:', err);
+          if (this.inMemoryCache[branch]) {
+            this.inMemoryCache[branch].financeTransactions = prevTxs;
+            this.persist(branch);
+            this.notifySubscribers();
+          }
+        });
     }
   }
 
@@ -733,7 +904,16 @@ export class GentleHairWigsDatabase {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newStudio),
-      }).catch((err) => console.warn('Deferred studio sync error:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Studio sync failed, rolling back:', err);
+          this.customStudios = this.customStudios.filter((s) => s.slug !== newStudio.slug);
+          this.persistCustomStudios();
+          this.notifySubscribers();
+        });
     }
 
     return newStudio;

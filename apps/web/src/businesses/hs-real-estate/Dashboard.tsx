@@ -72,9 +72,13 @@ export default function HsRealEstateDashboard({
   const handleCreateProperty = (e: React.FormEvent) => {
     e.preventDefault();
     if (!propTitle.trim()) return;
+    const propSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newProp: PropertyUnitItem = {
-      id: `PROP-${String(data.properties.length + 1).padStart(3, '0')}`,
-      propertyCode: `HS-RE-${String(data.properties.length + 101)}`,
+      id: `PROP-${propSuffix}`,
+      propertyCode: `HS-RE-${propSuffix.slice(0, 5)}`,
       title: propTitle.trim(),
       propertyType: propType,
       carpetAreaSqFt: Number(propArea) || 0,

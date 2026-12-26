@@ -253,24 +253,27 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      // Execute creates outside a single interactive transaction so a P2002 on one formatted phone
+      // does NOT abort the PostgreSQL transaction (25P02) and roll back valid rows.
       const createdLeads: any[] = [];
       if (toCreate.length > 0) {
-        await prisma.$transaction(
-          async (tx) => {
-            for (let i = 0; i < toCreate.length; i += 25) {
-              const chunk = toCreate.slice(i, i + 25);
-              for (const data of chunk) {
-                try {
-                  const row = await tx.gentleHairWigsLead.create({ data });
-                  createdLeads.push(formatLead(row));
-                } catch (e: any) {
-                  if (e?.code !== 'P2002') throw e;
-                }
+        for (let i = 0; i < toCreate.length; i += 10) {
+          const chunk = toCreate.slice(i, i + 10);
+          const settled = await Promise.all(
+            chunk.map(async (data) => {
+              try {
+                const row = await prisma.gentleHairWigsLead.create({ data });
+                return formatLead(row);
+              } catch (e: any) {
+                if (e?.code === 'P2002') return null;
+                throw e;
               }
-            }
-          },
-          { maxWait: 5000, timeout: 25000 }
-        );
+            })
+          );
+          for (const item of settled) {
+            if (item) createdLeads.push(item);
+          }
+        }
       }
 
       if (createdLeads.length > 0) {
@@ -422,7 +425,13 @@ export async function PATCH(req: NextRequest) {
     if (updates.phone !== undefined) data.phone = String(updates.phone || '').trim();
     if (updates.status !== undefined) data.status = updates.status;
     if (updates.customStatusText !== undefined) data.customStatusText = updates.customStatusText;
-    if (updates.callCount !== undefined) data.callCount = Math.max(0, Math.floor(Number(updates.callCount) || 0));
+    if (updates.callCount !== undefined) {
+      const parsedCalls = Number(updates.callCount);
+      if (!Number.isFinite(parsedCalls) || parsedCalls < 0) {
+        return NextResponse.json({ success: false, error: 'callCount must be a non-negative number.' }, { status: 400 });
+      }
+      data.callCount = Math.floor(parsedCalls);
+    }
     if (updates.notesList !== undefined) data.notesList = Array.isArray(updates.notesList) ? updates.notesList : [];
     if (updates.notes !== undefined) data.notes = updates.notes;
     if (updates.studioSlug !== undefined) data.studioSlug = updates.studioSlug;
@@ -436,7 +445,15 @@ export async function PATCH(req: NextRequest) {
     if (updates.hairLossConcern !== undefined) data.hairLossConcern = updates.hairLossConcern;
     if (updates.interestCategory !== undefined) data.interestCategory = updates.interestCategory;
     if (updates.estimatedBudget !== undefined) {
-      data.estimatedBudget = updates.estimatedBudget === null || updates.estimatedBudget === '' ? null : Number(updates.estimatedBudget);
+      if (updates.estimatedBudget === null || updates.estimatedBudget === '') {
+        data.estimatedBudget = null;
+      } else {
+        const parsedBudget = Number(updates.estimatedBudget);
+        if (!Number.isFinite(parsedBudget) || parsedBudget < 0) {
+          return NextResponse.json({ success: false, error: 'estimatedBudget must be a non-negative number.' }, { status: 400 });
+        }
+        data.estimatedBudget = parsedBudget;
+      }
     }
     if (!isCallerActor) {
       if (updates.telecallerId !== undefined) data.telecallerId = updates.telecallerId;

@@ -142,6 +142,7 @@ export async function GET(req: NextRequest) {
       branch,
       date,
       count: reports.length,
+      truncated: dbRows.length === 500,
       reports,
     });
   } catch (err: unknown) {
@@ -165,7 +166,9 @@ export async function POST(req: NextRequest) {
     const branch = asNonEmptyString(body?.branch) || 'viman-nagar';
     const requestedStaffId = asNonEmptyString(body?.staffId);
     const staffId = actor.canManage && requestedStaffId ? requestedStaffId : actor.memberId;
-    const staffName = asNonEmptyString(body?.staffName) || actor.memberName;
+    const staffName = actor.canManage
+      ? (asNonEmptyString(body?.staffName) || actor.memberName)
+      : actor.memberName;
     const reportDate = parseStrictYmdDate(body?.reportDate);
 
     if (!staffId || !reportDate) {
@@ -175,15 +178,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const rawStatus = asNonEmptyString(body?.status).toUpperCase() || (body?.isHoliday ? 'HOLIDAY' : 'PRESENT');
-    const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PRESENT';
+    const rawStatusInput = asNonEmptyString(body?.status).toUpperCase();
+    if (rawStatusInput && !VALID_STATUSES.has(rawStatusInput)) {
+      return NextResponse.json(
+        { success: false, error: `Invalid status "${rawStatusInput}".` },
+        { status: 400 }
+      );
+    }
+    const status = rawStatusInput || (body?.isHoliday ? 'HOLIDAY' : 'PRESENT');
     const isHoliday = Boolean(body?.isHoliday || status === 'HOLIDAY');
-    const callsMade = Math.max(0, Math.floor(Number(body?.callsMade) || 0));
-    const callsConnected = Math.max(0, Math.floor(Number(body?.callsConnected) || 0));
-    const appointmentsBooked = Math.max(0, Math.floor(Number(body?.appointmentsBooked) || 0));
-    const convertedClients = Math.max(0, Math.floor(Number(body?.convertedClients) || 0));
-    const followUpsDue = Math.max(0, Math.floor(Number(body?.followUpsDue) || 0));
-    const totalHours = Math.max(0, Math.min(24, Number(body?.totalHours) || 0));
+
+    const parseNonNegInt = (val: unknown, field: string): { ok: true; value: number } | { ok: false; error: string } => {
+      if (val === undefined || val === null || val === '') return { ok: true, value: 0 };
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+        return { ok: false, error: `${field} must be a non-negative integer.` };
+      }
+      return { ok: true, value: n };
+    };
+    const rCallsMade = parseNonNegInt(body?.callsMade, 'callsMade');
+    const rCallsConn = parseNonNegInt(body?.callsConnected, 'callsConnected');
+    const rAppts = parseNonNegInt(body?.appointmentsBooked, 'appointmentsBooked');
+    const rConv = parseNonNegInt(body?.convertedClients, 'convertedClients');
+    const rFollow = parseNonNegInt(body?.followUpsDue, 'followUpsDue');
+    const firstErr = [rCallsMade, rCallsConn, rAppts, rConv, rFollow].find((x) => !x.ok);
+    if (firstErr && !firstErr.ok) {
+      return NextResponse.json({ success: false, error: firstErr.error }, { status: 400 });
+    }
+    const rawHours = body?.totalHours === undefined || body?.totalHours === null || body?.totalHours === '' ? 0 : Number(body.totalHours);
+    if (!Number.isFinite(rawHours) || rawHours < 0 || rawHours > 24) {
+      return NextResponse.json({ success: false, error: 'totalHours must be between 0 and 24.' }, { status: 400 });
+    }
+    const callsMade = (rCallsMade as { ok: true; value: number }).value;
+    const callsConnected = (rCallsConn as { ok: true; value: number }).value;
+    const appointmentsBooked = (rAppts as { ok: true; value: number }).value;
+    const convertedClients = (rConv as { ok: true; value: number }).value;
+    const followUpsDue = (rFollow as { ok: true; value: number }).value;
+    const totalHours = rawHours;
     const workSummary = typeof body?.workSummary === 'string' ? body.workSummary.slice(0, 4000) : '';
     const punchInTime = asNonEmptyString(body?.punchInTime) || null;
     const punchOutTime = asNonEmptyString(body?.punchOutTime) || null;

@@ -432,7 +432,7 @@ function BusinessSignInContent({ params }: SignInPageProps) {
   // Single field flight & verification ceremony (Used for both Auto-Trigger & Form Submit)
   const verifySingleField = useCallback(
     async (field: 'password' | 'pin', overrideVal?: string) => {
-      const valToVerify = overrideVal !== undefined ? overrideVal : (field === 'password' ? latestPasswordRef.current.trim() : latestPinRef.current.trim());
+      const valToVerify = overrideVal !== undefined ? overrideVal : (field === 'password' ? latestPasswordRef.current : latestPinRef.current.trim());
       if (!valToVerify) return false;
       const curRole = latestRoleRef.current;
       if (!curRole) return false;
@@ -443,13 +443,18 @@ function BusinessSignInContent({ params }: SignInPageProps) {
         return false;
       }
 
+      if (field === 'pin' && !latestPasswordRef.current) {
+        setErrorMsg('Please enter your password first before verifying your security PIN.');
+        return false;
+      }
+
       // Ensure coordinate variables are applied directly on DOM
       computeKeyFlightOffset(field);
       setKeyStates((prev) => ({ ...prev, [field]: { status: 'flying' } }));
       setLocks((prev) => ({ ...prev, [field]: { ...prev[field], checking: true } }));
 
       const apiSlug = businessSlug === 'crockery-rental' ? 'horeca-essentials' : (isAdjs ? 'adjs' : businessSlug);
-      // Fetch verification in parallel with flight
+      // Fetch verification in parallel with flight (include password when verifying PIN per B17)
       const checkPromise = fetch('/api/auth/role/verify-field', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -460,6 +465,7 @@ function BusinessSignInContent({ params }: SignInPageProps) {
           email: curEmail,
           field,
           value: valToVerify,
+          ...(field === 'pin' ? { password: latestPasswordRef.current } : {}),
         }),
       })
         .then((r) => r.json())
@@ -527,13 +533,18 @@ function BusinessSignInContent({ params }: SignInPageProps) {
       // Check if both locks are now unlocked
       const otherField = field === 'password' ? 'pin' : 'password';
       const otherUnlocked = latestLocksRef.current[otherField].unlocked || latestLocksRef.current[otherField].fallen;
-      const otherVal = otherField === 'password' ? latestPasswordRef.current.trim() : latestPinRef.current.trim();
+      const otherVal = otherField === 'password' ? latestPasswordRef.current : latestPinRef.current.trim();
 
       if (otherUnlocked) {
         // BOTH LOCKS UNLOCKED! Establish session cleanly
         const passToUse = field === 'password' ? valToVerify : otherVal;
         const pinToUse = field === 'pin' ? valToVerify : otherVal;
         await executeLoginSession(curRole, passToUse, pinToUse);
+      } else if (field === 'password' && latestPinRef.current.length === 4) {
+        // If user entered their 4-digit PIN before password, verify PIN now that password is present
+        setTimeout(() => {
+          void verifySingleField('pin', latestPinRef.current.trim());
+        }, 120);
       }
 
       return true;
@@ -580,23 +591,23 @@ function BusinessSignInContent({ params }: SignInPageProps) {
       clearTimeout(typingTimerRef.current[field]);
     }
 
-    const clean = field === 'password' ? val.trim() : val.replace(/\D/g, '').slice(0, 4);
+    const clean = field === 'password' ? val : val.replace(/\D/g, '').slice(0, 4);
 
-    // AUTO-TRIGGER: 800ms after user pauses typing (or 350ms once 4-digit PIN entered)
+    // AUTO-TRIGGER: 800ms after user pauses typing (or 320ms once 4-digit PIN entered and password present)
     if (field === 'password') {
-      if (clean.length >= 3) {
+      if (clean.trim().length >= 3) {
         typingTimerRef.current.password = setTimeout(() => {
           verifySingleField('password', clean);
         }, 800);
       }
     } else if (field === 'pin') {
-      if (clean.length === 4) {
+      if (clean.length === 4 && latestPasswordRef.current) {
         typingTimerRef.current.pin = setTimeout(() => {
           verifySingleField('pin', clean);
         }, 320);
-      } else if (clean.length > 0) {
+      } else if (clean.length > 0 && latestPasswordRef.current) {
         typingTimerRef.current.pin = setTimeout(() => {
-          if (latestPinRef.current.length === 4) {
+          if (latestPinRef.current.length === 4 && latestPasswordRef.current) {
             verifySingleField('pin', latestPinRef.current);
           }
         }, 800);

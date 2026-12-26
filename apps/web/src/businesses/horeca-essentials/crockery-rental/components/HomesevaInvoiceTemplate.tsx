@@ -11,14 +11,16 @@ interface HomesevaInvoiceTemplateProps {
 export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = ({ invoice }) => {
   const firm = getFirmConfig('homeseva', invoice.issued_at || new Date());
 
-  // Format date like '14-Nov-26'
+  // Format date like '14-Nov-26' in IST (B71)
   const invoiceDate = invoice.issued_at
     ? new Date(invoice.issued_at).toLocaleDateString('en-GB', {
+        timeZone: 'Asia/Kolkata',
         day: '2-digit',
         month: 'short',
         year: '2-digit',
       }).replace(/ /g, '-')
     : new Date().toLocaleDateString('en-GB', {
+        timeZone: 'Asia/Kolkata',
         day: '2-digit',
         month: 'short',
         year: '2-digit',
@@ -250,7 +252,7 @@ export const HomesevaInvoiceTemplate: React.FC<HomesevaInvoiceTemplateProps> = (
                       {cleanItemName}
                     </td>
                     <td className="py-1 print:py-0.5 px-2 text-center font-mono text-slate-800">{resolveLineHsnSac(line)}</td>
-                    <td className="py-1 print:py-0.5 px-2 text-center">{line.quantity || ''}</td>
+                    <td className="py-1 print:py-0.5 px-2 text-center">{line.quantity ?? ''}</td>
                     <td className="py-1 print:py-0.5 px-2 text-center">{line.rate || ''}</td>
                     <td className="py-1 print:py-0.5 px-2 text-center font-medium text-slate-900">{line.days || rentDays || 1}</td>
                     <td className="py-1 print:py-0.5 px-3 text-right font-bold text-slate-900">

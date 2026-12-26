@@ -51,7 +51,7 @@ export function TelecallerReportModal({
   currentTelecallerId = '',
   onReportUpdated,
 }: TelecallerReportModalProps) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   const [isLoading, setIsLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');

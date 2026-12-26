@@ -374,7 +374,7 @@ export function DailyReportingView({
   currentTelecallerId = '',
   onReportUpdated,
 }: DailyReportingViewProps) {
-  const todayYMD = new Date().toISOString().slice(0, 10);
+  const todayYMD = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   // Staff member name - enterable by telecaller, ZERO fake defaults
   const [staffName, setStaffName] = useState<string>(() => {

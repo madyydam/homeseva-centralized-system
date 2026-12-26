@@ -15,7 +15,12 @@ export const MONTHS_LIST = [
   { value: '12', name: 'December', short: 'Dec' },
 ];
 
-export const AVAILABLE_YEARS = ['2026', '2025', '2024'];
+export const AVAILABLE_YEARS = (() => {
+  const maxYear = Math.max(2026, new Date().getFullYear());
+  const years: string[] = [];
+  for (let y = maxYear; y >= 2024; y--) years.push(String(y));
+  return years;
+})();
 
 export const LOCATION_CATEGORIES: LocationCategoryType[] = [
   'Stationery & Xerox',

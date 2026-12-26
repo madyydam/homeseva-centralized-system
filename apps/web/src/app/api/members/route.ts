@@ -202,7 +202,10 @@ export async function POST(req: NextRequest) {
         ? `Member "${cleanName}" allotted and onboarding email sent to ${cleanEmail}.`
         : `Member allotted to database. (Email notice: ${emailError || 'pending'})`,
     });
-  } catch (err: unknown) {
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'A member with this email already exists for this role.' }, { status: 409 });
+    }
     return serverErrorResponse(err, 'api/members POST', 'Failed to process member request.');
   }
 }
@@ -222,6 +225,7 @@ export async function PATCH(req: NextRequest) {
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     let revokeSessions = false;
+    let credentialChanged = false;
 
     if (body?.name !== undefined) {
       const cleanName = asNonEmptyString(body.name);
@@ -242,6 +246,7 @@ export async function PATCH(req: NextRequest) {
       }
       updatePayload.password = await hashCredential(body.password);
       revokeSessions = true;
+      credentialChanged = true;
     }
     if (body?.pin !== undefined && body.pin !== '' && body.pin !== '••••') {
       const cleanPin = asNonEmptyString(body.pin);
@@ -250,6 +255,7 @@ export async function PATCH(req: NextRequest) {
       }
       updatePayload.pin = await hashCredential(cleanPin);
       revokeSessions = true;
+      credentialChanged = true;
     }
     if (body?.is_active !== undefined) {
       if (typeof body.is_active !== 'boolean') {
@@ -269,7 +275,7 @@ export async function PATCH(req: NextRequest) {
 
     let emailDispatched = false;
     let emailError: string | null = null;
-    if (body?.resendCredentials === true || revokeSessions) {
+    if (data.isActive && (body?.resendCredentials === true || credentialChanged)) {
       try {
         const biz = await prisma.business.findUnique({
           where: { id: data.businessId },
@@ -309,7 +315,13 @@ export async function PATCH(req: NextRequest) {
       emailDispatched,
       emailError,
     });
-  } catch (err: unknown) {
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      return NextResponse.json({ success: false, error: 'A member with this email already exists for this role.' }, { status: 409 });
+    }
+    if (err?.code === 'P2025') {
+      return NextResponse.json({ success: false, error: 'Member not found.' }, { status: 404 });
+    }
     return serverErrorResponse(err, 'api/members PATCH', 'Failed to update member.');
   }
 }
@@ -331,7 +343,10 @@ export async function DELETE(req: NextRequest) {
     await prisma.roleMember.delete({ where: { id } });
 
     return NextResponse.json({ success: true, message: 'Member deleted successfully' });
-  } catch (err: unknown) {
+  } catch (err: any) {
+    if (err?.code === 'P2025') {
+      return NextResponse.json({ success: false, error: 'Member not found.' }, { status: 404 });
+    }
     return serverErrorResponse(err, 'api/members DELETE', 'Failed to delete member.');
   }
 }

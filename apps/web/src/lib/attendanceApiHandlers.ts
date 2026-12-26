@@ -75,7 +75,9 @@ async function getTenantActor(businessSlug: string): Promise<{
   const canApprove =
     roleLower.includes('own') ||
     roleLower.includes('manag') ||
-    roleLower.includes('exec') ||
+    roleLower.includes('chief exec') ||
+    roleLower.includes('executive director') ||
+    roleLower === 'executive' ||
     roleLower.includes('partner');
 
   return {
@@ -201,6 +203,9 @@ export function createDailyReportHandlers(config: {
             where: { memberId: targetMemberId, reportDate: reportDateObj },
           });
           if (existing) {
+            if (existing.businessId !== actor.businessId) {
+              return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+            }
             if (existing.punchIn) {
               return NextResponse.json({
                 success: true,
@@ -269,6 +274,9 @@ export function createDailyReportHandlers(config: {
             { status: 400 }
           );
         }
+        if (existing.businessId !== actor.businessId) {
+          return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+        }
         if (existing.punchOut) {
           return NextResponse.json({
             success: true,
@@ -310,6 +318,13 @@ export function createDailyReportHandlers(config: {
       }
 
       const reportDateObj = parseUtcMidnight(cleanDate);
+      const existingManual = await delegate.findFirst({
+        where: { memberId: requestedMemberId, reportDate: reportDateObj },
+        select: { id: true, businessId: true },
+      });
+      if (existingManual && existingManual.businessId !== actor.businessId) {
+        return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+      }
       const saved = await delegate.upsert({
         where: { memberId_reportDate: { memberId: requestedMemberId, reportDate: reportDateObj } },
         update: {

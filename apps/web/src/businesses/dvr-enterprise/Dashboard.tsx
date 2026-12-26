@@ -89,9 +89,13 @@ export default function DvrEnterpriseDashboard({
   const handleCreatePO = (e: React.FormEvent) => {
     e.preventDefault();
     if (!poVendor.trim()) return;
+    const poSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
     const newPO: TradingPurchaseOrderItem = {
-      id: `PO-${String(data.purchaseOrders.length + 1).padStart(3, '0')}`,
-      poNumber: `DVR/PO/2026/${String(data.purchaseOrders.length + 501)}`,
+      id: `PO-${poSuffix}`,
+      poNumber: `DVR/PO/${new Date().getFullYear()}/${poSuffix.slice(0, 5)}`,
       vendorName: poVendor.trim(),
       commodityType: poType,
       quantity: 100,

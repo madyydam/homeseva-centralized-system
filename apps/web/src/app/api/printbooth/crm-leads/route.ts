@@ -15,7 +15,7 @@ import { getIstNowParts, serverErrorResponse } from '@/lib/apiSecurity';
 
 export const dynamic = 'force-dynamic';
 
-function sanitizeLeadDate(raw: unknown): string {
+function sanitizeLeadDate(raw: unknown): string | null {
   const fallback = getIstNowParts().dateYmd;
   if (raw === null || raw === undefined) return fallback;
   const trimmed = String(raw).trim();
@@ -28,7 +28,7 @@ function sanitizeLeadDate(raw: unknown): string {
       const yr = utc.getUTCFullYear();
       if (yr >= 1900 && yr <= 2100) return utc.toISOString().slice(0, 10);
     }
-    return fallback;
+    return null;
   }
 
   const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
@@ -40,7 +40,7 @@ function sanitizeLeadDate(raw: unknown): string {
     if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) {
       return trimmed;
     }
-    return fallback;
+    return null;
   }
 
   const dmyMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(trimmed);
@@ -52,10 +52,10 @@ function sanitizeLeadDate(raw: unknown): string {
     if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) {
       return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
-    return fallback;
+    return null;
   }
 
-  return fallback;
+  return null;
 }
 
 async function getAuthContext() {
@@ -231,6 +231,14 @@ export async function POST(req: NextRequest) {
         if (itemDigits.length >= 10 && seenPhones.has(itemDigits)) continue;
         if (itemDigits.length >= 10) seenPhones.add(itemDigits);
 
+        const cleanDate = sanitizeLeadDate(item?.leadDate);
+        if (!cleanDate) {
+          return NextResponse.json(
+            { success: false, error: `Invalid leadDate: "${String(item?.leadDate)}"` },
+            { status: 400 }
+          );
+        }
+
         toCreate.push({
           businessId: canonicalBizId,
           telecallerId: isCallerActor ? ownId : (item?.telecallerId || ownId || null),
@@ -244,28 +252,34 @@ export async function POST(req: NextRequest) {
           status: item?.status || 'Interested',
           callCount: typeof item?.callCount === 'number' && Number.isFinite(item.callCount) ? Math.max(0, Math.floor(item.callCount)) : 0,
           notesList: Array.isArray(item?.notesList) ? item.notesList : ['', '', '', '', ''],
-          leadDate: sanitizeLeadDate(item?.leadDate),
+          leadDate: cleanDate,
           kioskModel: item?.kioskModel || null,
           unitsOrdered: typeof item?.unitsOrdered === 'number' && Number.isFinite(item.unitsOrdered) ? Math.max(1, Math.floor(item.unitsOrdered)) : 1,
           installationCity: item?.installationCity || null,
         });
       }
 
+      // Execute creates outside a single interactive transaction so a P2002 on one formatted phone
+      // does NOT abort the PostgreSQL transaction (25P02) and roll back valid rows.
       const created: any[] = [];
       if (toCreate.length > 0) {
-        await prisma.$transaction(
-          async (tx) => {
-            for (const data of toCreate) {
+        for (let i = 0; i < toCreate.length; i += 10) {
+          const chunk = toCreate.slice(i, i + 10);
+          const settled = await Promise.all(
+            chunk.map(async (data) => {
               try {
-                const row = await tx.printboothLead.create({ data });
-                created.push(formatPrintboothLead(row));
+                const row = await prisma.printboothLead.create({ data });
+                return formatPrintboothLead(row);
               } catch (e: any) {
-                if (e?.code !== 'P2002') throw e;
+                if (e?.code === 'P2002') return null;
+                throw e;
               }
-            }
-          },
-          { maxWait: 5000, timeout: 25000 }
-        );
+            })
+          );
+          for (const entry of settled) {
+            if (entry) created.push(entry);
+          }
+        }
       }
       if (created.length > 0) {
         try {
@@ -312,6 +326,11 @@ export async function POST(req: NextRequest) {
         ? body.id
         : crypto.randomUUID();
 
+    const singleLeadDate = sanitizeLeadDate(body.leadDate);
+    if (!singleLeadDate) {
+      return NextResponse.json({ success: false, error: 'Invalid leadDate format.' }, { status: 400 });
+    }
+
     const createdLead = await prisma.printboothLead.create({
       data: {
         id: assignedId,
@@ -327,7 +346,7 @@ export async function POST(req: NextRequest) {
         status: body.status || 'Interested',
         callCount: typeof body.callCount === 'number' && Number.isFinite(body.callCount) ? Math.max(0, Math.floor(body.callCount)) : 0,
         notesList: Array.isArray(body.notesList) ? body.notesList : ['', '', '', '', ''],
-        leadDate: sanitizeLeadDate(body.leadDate),
+        leadDate: singleLeadDate,
         kioskModel: body.kioskModel || null,
         unitsOrdered: typeof body.unitsOrdered === 'number' && Number.isFinite(body.unitsOrdered) ? Math.max(1, Math.floor(body.unitsOrdered)) : 1,
         installationCity: body.installationCity || null,
@@ -394,17 +413,37 @@ export async function PATCH(req: NextRequest) {
     }
 
     const data: any = {};
-    if (updates.clientName !== undefined) data.clientName = updates.clientName;
+    if (updates.clientName !== undefined) {
+      data.clientName = String(updates.clientName || '').trim() || 'Merchant Inquiry';
+    }
     if (updates.phone !== undefined) data.phone = String(updates.phone || '').trim();
     if (updates.status !== undefined) data.status = updates.status;
-    if (updates.callCount !== undefined) data.callCount = Math.max(0, Math.floor(Number(updates.callCount) || 0));
+    if (updates.callCount !== undefined) {
+      const parsedCalls = Number(updates.callCount);
+      if (!Number.isFinite(parsedCalls) || parsedCalls < 0) {
+        return NextResponse.json({ success: false, error: 'callCount must be a non-negative number.' }, { status: 400 });
+      }
+      data.callCount = Math.floor(parsedCalls);
+    }
     if (updates.notesList !== undefined) data.notesList = updates.notesList;
-    if (updates.leadDate !== undefined) data.leadDate = sanitizeLeadDate(updates.leadDate);
+    if (updates.leadDate !== undefined) {
+      const cleanDate = sanitizeLeadDate(updates.leadDate);
+      if (!cleanDate) {
+        return NextResponse.json({ success: false, error: 'Invalid leadDate format.' }, { status: 400 });
+      }
+      data.leadDate = cleanDate;
+    }
     if (updates.shopName !== undefined) data.shopName = updates.shopName;
     if (updates.locationCategory !== undefined) data.locationCategory = updates.locationCategory;
     if (updates.city !== undefined) data.city = updates.city ? String(updates.city).trim() : null;
     if (updates.kioskModel !== undefined) data.kioskModel = updates.kioskModel;
-    if (updates.unitsOrdered !== undefined) data.unitsOrdered = Math.max(1, Math.floor(Number(updates.unitsOrdered) || 1));
+    if (updates.unitsOrdered !== undefined) {
+      const parsedUnits = Number(updates.unitsOrdered);
+      if (!Number.isFinite(parsedUnits) || parsedUnits < 1) {
+        return NextResponse.json({ success: false, error: 'unitsOrdered must be >= 1.' }, { status: 400 });
+      }
+      data.unitsOrdered = Math.floor(parsedUnits);
+    }
     if (updates.installationCity !== undefined) data.installationCity = updates.installationCity;
 
     const updated = await prisma.printboothLead.update({ where: { id }, data });

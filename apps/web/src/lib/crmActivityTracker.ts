@@ -70,7 +70,9 @@ export function isCallerActivityActor(params: {
   if (
     r.includes('own') ||
     r.includes('manag') ||
-    r.includes('exec') ||
+    r.includes('chief exec') ||
+    r.includes('executive director') ||
+    r === 'executive' ||
     r.includes('partner')
   ) {
     return false;

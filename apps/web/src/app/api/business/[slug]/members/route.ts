@@ -60,7 +60,9 @@ export async function GET(
       isAllowedSa ||
       roleLower.includes('own') ||
       roleLower.includes('manag') ||
-      roleLower.includes('exec') ||
+      roleLower.includes('chief exec') ||
+      roleLower.includes('executive director') ||
+      roleLower === 'executive' ||
       roleLower.includes('partner');
     if (!isManager) {
       return NextResponse.json(

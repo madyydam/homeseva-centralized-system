@@ -216,7 +216,17 @@ export class AdjsDatabase {
             this.notifyError('Failed to update lead on server.');
           }
         })
-        .catch((err) => console.warn('Failed to sync update to backend:', err));
+        .catch((err) => {
+          console.warn('Failed to sync update to backend:', err);
+          if (previous) {
+            this.inMemoryCache.leads = this.inMemoryCache.leads.map((l) =>
+              l.id === id ? previous : l
+            );
+            this.persistLeads();
+            this.notifySubscribers();
+          }
+          this.notifyError('Network error updating lead.');
+        });
     }
   }
 
@@ -240,6 +250,9 @@ export class AdjsDatabase {
         })
         .catch((err) => {
           console.warn('Failed to sync delete to backend:', err);
+          this.inMemoryCache.leads = snapshot;
+          this.persistLeads();
+          this.notifySubscribers();
           this.notifyError('Network error deleting lead.');
         });
     }
@@ -342,16 +355,34 @@ export class AdjsDatabase {
         body: JSON.stringify(order),
       })
         .then(async (res) => {
-          const data = await safeParseJson<{ success: boolean; order?: { id?: string } }>(res);
-          if (data?.success && data.order?.id && data.order.id !== order.id) {
+          const data = (await res.json().catch(() => null)) as {
+            success?: boolean;
+            order?: { id?: string };
+            error?: string;
+          } | null;
+          if (res.ok && data?.success && data.order?.id) {
             const targetId = data.order.id;
-            this.inMemoryCache.orders = this.inMemoryCache.orders.map((o) =>
-              o.id === order.id ? { ...o, id: targetId } : o
-            );
+            if (targetId !== order.id) {
+              this.inMemoryCache.orders = this.inMemoryCache.orders.map((o) =>
+                o.id === order.id ? { ...o, id: targetId } : o
+              );
+              this.persistOrders();
+              this.notifySubscribers();
+            }
+          } else {
+            this.inMemoryCache.orders = this.inMemoryCache.orders.filter((o) => o.id !== order.id);
             this.persistOrders();
+            this.notifySubscribers();
+            this.notifyError(data?.error || 'Could not save order on server.');
           }
         })
-        .catch((err) => console.warn('Failed to sync order to backend:', err));
+        .catch((err) => {
+          console.warn('Failed to sync order to backend:', err);
+          this.inMemoryCache.orders = this.inMemoryCache.orders.filter((o) => o.id !== order.id);
+          this.persistOrders();
+          this.notifySubscribers();
+          this.notifyError('Network error saving order.');
+        });
     }
   }
 
@@ -363,6 +394,7 @@ export class AdjsDatabase {
       'Dispatched',
       'Delivered',
     ];
+    const prevOrders = [...this.inMemoryCache.orders];
     let nextStage: PrintboothMachineOrder['stage'] | undefined;
     this.inMemoryCache.orders = this.inMemoryCache.orders.map((o) => {
       if (o.id !== orderId) return o;
@@ -378,7 +410,17 @@ export class AdjsDatabase {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: orderId, stage: nextStage }),
-      }).catch((err) => console.warn('Failed to advance order stage on backend:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Failed to advance order stage on backend:', err);
+          this.inMemoryCache.orders = prevOrders;
+          this.persistOrders();
+          this.notifySubscribers();
+          this.notifyError('Failed to update order stage on server.');
+        });
     }
   }
 
@@ -426,20 +468,39 @@ export class AdjsDatabase {
         body: JSON.stringify(ticket),
       })
         .then(async (res) => {
-          const data = await safeParseJson<{ success: boolean; ticket?: { id?: string } }>(res);
-          if (data?.success && data.ticket?.id && data.ticket.id !== ticket.id) {
+          const data = (await res.json().catch(() => null)) as {
+            success?: boolean;
+            ticket?: { id?: string };
+            error?: string;
+          } | null;
+          if (res.ok && data?.success && data.ticket?.id) {
             const targetId = data.ticket.id;
-            this.inMemoryCache.tickets = this.inMemoryCache.tickets.map((t) =>
-              t.id === ticket.id ? { ...t, id: targetId } : t
-            );
+            if (targetId !== ticket.id) {
+              this.inMemoryCache.tickets = this.inMemoryCache.tickets.map((t) =>
+                t.id === ticket.id ? { ...t, id: targetId } : t
+              );
+              this.persistTickets();
+              this.notifySubscribers();
+            }
+          } else {
+            this.inMemoryCache.tickets = this.inMemoryCache.tickets.filter((t) => t.id !== ticket.id);
             this.persistTickets();
+            this.notifySubscribers();
+            this.notifyError(data?.error || 'Could not save support ticket on server.');
           }
         })
-        .catch((err) => console.warn('Failed to sync ticket to backend:', err));
+        .catch((err) => {
+          console.warn('Failed to sync ticket to backend:', err);
+          this.inMemoryCache.tickets = this.inMemoryCache.tickets.filter((t) => t.id !== ticket.id);
+          this.persistTickets();
+          this.notifySubscribers();
+          this.notifyError('Network error saving support ticket.');
+        });
     }
   }
 
   resolveTicket(ticketId: string, resolutionNotes?: string) {
+    const prevTickets = [...this.inMemoryCache.tickets];
     const finalNotes = resolutionNotes || 'Issue addressed by support staff';
     this.inMemoryCache.tickets = this.inMemoryCache.tickets.map((t) =>
       t.id === ticketId
@@ -458,7 +519,17 @@ export class AdjsDatabase {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: ticketId, status: 'Resolved', resolutionNotes: finalNotes }),
-      }).catch((err) => console.warn('Failed to resolve ticket on backend:', err));
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        })
+        .catch((err) => {
+          console.warn('Failed to resolve ticket on backend:', err);
+          this.inMemoryCache.tickets = prevTickets;
+          this.persistTickets();
+          this.notifySubscribers();
+          this.notifyError('Failed to resolve support ticket on server.');
+        });
     }
   }
 

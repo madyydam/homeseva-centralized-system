@@ -55,7 +55,11 @@ function EnterpriseDashboard({
   const isDeveloper = normalizedRole.includes('dev') || normalizedRole.includes('engineer');
   const isStaff = normalizedRole.includes('staff') || normalizedRole.includes('support');
   const isManager = normalizedRole.includes('manag');
-  const isOwner = normalizedRole.includes('own') || normalizedRole.includes('exec');
+  const isOwner =
+    normalizedRole.includes('own') ||
+    normalizedRole.includes('chief exec') ||
+    normalizedRole.includes('executive director') ||
+    normalizedRole === 'executive';
 
   // Developer view default
   const defaultTab = isDeveloper ? 'software' : isStaff ? 'orders' : 'overview';

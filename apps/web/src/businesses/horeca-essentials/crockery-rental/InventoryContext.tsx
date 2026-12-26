@@ -410,10 +410,10 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
           if (!Number.isFinite(bStart) || !Number.isFinite(bEnd)) return;
 
           if (bStart <= reqEnd && bEnd >= reqStart) {
-            const bookedItem = b.items.find((bi) => bi.item_id === itemId);
-            if (bookedItem) {
-              reservedCount += bookedItem.quantity;
-            }
+            const qtyForItem = b.items
+              .filter((bi) => bi.item_id === itemId)
+              .reduce((sum, bi) => sum + (Number(bi.quantity) || 0), 0);
+            reservedCount += qtyForItem;
           }
         }
       });
@@ -622,7 +622,13 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     }
     setSyncError(null);
 
-    const invoice = buildAndSaveInvoice(serverBooking, 18, 0, targetBooking.discount);
+    const invoice = buildAndSaveInvoice(serverBooking, 18, 0, targetBooking.discount, 'someshwar', false);
+    const invRes = await syncToPostgres('upsert_invoice', invoice);
+    if (!invRes.ok) {
+      const errMsg = invRes.error || 'Booking returned, but failed to persist the return invoice.';
+      setSyncError(errMsg);
+      return { ok: false, invoice, error: errMsg };
+    }
     return { ok: true, invoice };
   };
 
@@ -632,7 +638,8 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     taxRate: number = 18,
     damageWaiverAmount: number = 0,
     discountAmount?: number,
-    firm: 'someshwar' | 'homeseva' = 'someshwar'
+    firm: 'someshwar' | 'homeseva' = 'someshwar',
+    syncImmediately: boolean = true
   ): Invoice => {
 
     const delDate = new Date(booking.delivery_date);
@@ -668,7 +675,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     if (booking.transport_charge > 0) {
       invoiceLines.push({
-        id: `il-${Date.now()}-transport`,
+        id: makeEntityId('il-tr'),
         description: 'Transport & Delivery Logistics Charge',
         particulars: 'Transport & Delivery Logistics Charge',
         hsn_sac: TRANSPORT_SAC_CODE,
@@ -683,7 +690,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     if (booking.late_fee > 0) {
       invoiceLines.push({
-        id: `il-${Date.now()}-late`,
+        id: makeEntityId('il-lt'),
         description: 'Overdue / Late Return Surcharge Fee',
         particulars: 'Overdue / Late Return Surcharge Fee',
         hsn_sac: '997319',
@@ -709,7 +716,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         invoiceLines.push(...itemizedDamage.lines);
       } else {
         invoiceLines.push({
-          id: `il-${Date.now()}-damage`,
+          id: makeEntityId('il-dm'),
           description: `Breakage & Missing Items Replacement${damageWaiverAmount > 0 ? ` (after waiver ₹${damageWaiverAmount})` : ''}`,
           particulars: `Breakage & Missing Items Replacement`,
           hsn_sac: '997319',
@@ -726,7 +733,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     const disc = discountAmount !== undefined ? discountAmount : booking.discount || 0;
     if (disc > 0) {
       invoiceLines.push({
-        id: `il-${Date.now()}-discount`,
+        id: makeEntityId('il-ds'),
         description: 'Customer Discount / Promotional Allowance',
         particulars: 'Customer Discount / Promotional Allowance',
         quantity: 1,
@@ -806,9 +813,11 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     };
 
     saveInvoices([newInvoice, ...currentInvoices]);
-    void syncToPostgres('upsert_invoice', newInvoice).then((res) =>
-      reportSyncFailure('Failed to save invoice to PostgreSQL', res)
-    );
+    if (syncImmediately) {
+      void syncToPostgres('upsert_invoice', newInvoice).then((res) =>
+        reportSyncFailure('Failed to save invoice to PostgreSQL', res)
+      );
+    }
     return newInvoice;
   };
 
@@ -909,16 +918,29 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       }
 
       // Update invoice balance_due (supports booking-backed, direct invoice #, or FIFO on-account)
+      const previousInvoices = invoicesRef.current;
       const { nextInvoices, updatedInvoices } = applyPaymentToInvoices(
-        invoicesRef.current,
+        previousInvoices,
         savedPayment
       );
       if (updatedInvoices.length > 0) {
         saveInvoices(nextInvoices);
+        const failedIds = new Set<string>();
+        let firstError = '';
         for (const updatedInvoice of updatedInvoices) {
-          void syncToPostgres('upsert_invoice', updatedInvoice).then((invRes) =>
-            reportSyncFailure('Failed to update invoice balance in PostgreSQL', invRes)
+          const invRes = await syncToPostgres('upsert_invoice', updatedInvoice);
+          if (!invRes.ok) {
+            failedIds.add(updatedInvoice.id);
+            if (!firstError) firstError = invRes.error || 'Failed to update invoice balance in PostgreSQL';
+          }
+        }
+        if (failedIds.size > 0) {
+          const prevById = new Map(previousInvoices.map((i) => [i.id, i]));
+          saveInvoices(
+            invoicesRef.current.map((i) => (failedIds.has(i.id) && prevById.has(i.id) ? prevById.get(i.id)! : i))
           );
+          setSyncError(firstError);
+          return { ok: false, error: `Payment saved, but invoice balance update failed: ${firstError}` };
         }
       }
     }
@@ -961,7 +983,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
 
     newItemsData.forEach((itemData, idx) => {
       const { item: newItem, openingMovement } = createItemWithOpeningStock(
-        { ...itemData, id: `item-${now}-${idx}` },
+        { ...itemData, id: makeEntityId('item') },
         role,
         now + idx
       );
@@ -1121,8 +1143,10 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     const nextItems = currentItems.map((item) => {
       if (item.in_cleaning <= 0) return item;
       if (qtyOverrideMap && !qtyOverrideMap.has(item.id)) return item;
-      const requested = qtyOverrideMap ? (qtyOverrideMap.get(item.id) ?? item.in_cleaning) : item.in_cleaning;
-      const actualQty = Math.min(item.in_cleaning, Math.max(0, requested));
+      const requestedRaw = qtyOverrideMap ? (qtyOverrideMap.get(item.id) ?? item.in_cleaning) : item.in_cleaning;
+      const requestedNum = Number(requestedRaw);
+      if (!Number.isFinite(requestedNum)) return item;
+      const actualQty = Math.min(item.in_cleaning, Math.max(0, Math.floor(requestedNum)));
       if (actualQty <= 0) return item;
 
       const updatedItem: Item = {
@@ -1132,7 +1156,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       };
       updatedItemsBatch.push(updatedItem);
       movementsBatch.push({
-        id: `mov-${nowMs}-${item.id}-wash`,
+        id: makeEntityId('mov'),
         item_id: item.id,
         item_name: item.name,
         type: 'WASH_DONE',
@@ -1167,7 +1191,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
       shipping_address: customerData.shipping_address?.trim() || undefined,
       gstin: customerData.gstin?.trim().toUpperCase() || undefined,
       notes: customerData.notes?.trim() || undefined,
-      id: `cust-${Date.now()}`,
+      id: makeEntityId('cust'),
       created_at: new Date().toISOString(),
     };
     saveCustomers([newCustomer, ...customersRef.current]);
@@ -1246,7 +1270,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
         shipping_address: cData.shipping_address?.trim() || undefined,
         gstin: cData.gstin?.trim().toUpperCase() || undefined,
         notes: cData.notes?.trim() || undefined,
-        id: `cust-${now}-${idx}`,
+        id: makeEntityId('cust'),
         created_at: new Date(now + idx).toISOString(),
       };
       createdCustomers.push(newCustomer);
@@ -1304,7 +1328,7 @@ export const InventoryProvider: React.FC<{ children: ReactNode; initialRole?: Us
     ledgerRef.current = initialLedger;
     invoicesRef.current = initialInvoices;
     paymentsRef.current = initialPayments;
-    setRoleState(initialRole ?? 'owner');
+    setRoleState(initialRole ?? 'godown');
     setProfileState(initialBusinessProfile);
     setItemsState(initialItems);
     setCustomersState(initialCustomers);
